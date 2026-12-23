@@ -158,15 +158,41 @@ pub fn chunks(text: &str, max: usize, max_chunks: usize) -> Vec<String> {
     out
 }
 
+const SECRET_PREFIXES: [&str; 11] = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AKIA", "eyJ", "glpat-", "AIza"];
+
+fn has_secret_prefix(token: &str) -> bool {
+    SECRET_PREFIXES.iter().any(|p| token.starts_with(p) && token.len() > p.len() + 12)
+}
+
+/// Redact prefixed tokens glued to other text: `{"token":"ghp_…"}`, `key=sk-…`,
+/// URL userinfo, or a JSON-escaped `\n` in front of the token.
+fn redact_embedded(word: &str) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::with_capacity(word.len());
+    let mut rest = word;
+    while let Some(start) = rest.find(part) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let (mut token, tail) = rest.split_at(rest.find(|c: char| !part(c)).unwrap_or(rest.len()));
+        if out.ends_with('\\') && token.starts_with(['n', 'r', 't']) {
+            out.push_str(&token[..1]);
+            token = &token[1..];
+        }
+        out.push_str(if has_secret_prefix(token) { "[redacted]" } else { token });
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Replace secret-looking tokens before anything is stored or printed.
 pub fn redact(s: &str) -> String {
-    let prefixes = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AKIA", "eyJ", "glpat-", "AIza"];
     let mut out = Vec::new();
     // Each piece keeps its trailing whitespace, so layout survives redaction.
     for word in s.split_inclusive(char::is_whitespace) {
         let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
         let lower = core.to_ascii_lowercase();
-        let secretish = prefixes.iter().any(|p| core.starts_with(p) && core.len() > p.len() + 12)
+        let secretish = has_secret_prefix(core)
             || (core.len() >= 32
                 && core.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
                 && core.chars().any(|c| c.is_ascii_digit())
@@ -175,7 +201,7 @@ pub fn redact(s: &str) -> String {
         if secretish {
             out.push(word.replace(core, "[redacted]"));
         } else {
-            out.push(word.to_string());
+            out.push(redact_embedded(word));
         }
     }
     out.concat()
@@ -298,11 +324,13 @@ fn descendants(root: u32) -> Vec<String> {
 /// `index-pack` writing otherwise). Not a process group: Ctrl-C must still
 /// reach these commands.
 fn kill_tree(child: &mut Child) {
+    // List them while the parent links exist, then stop the child first: a shell
+    // would otherwise run its next command once its children die.
     let below = descendants(child.id());
+    let _ = child.kill();
     if !below.is_empty() {
         let _ = Command::new("/bin/sh").args(["-c", "kill -s KILL \"$@\"", "sh"]).args(&below).stderr(Stdio::null()).status();
     }
-    let _ = child.kill();
     let _ = child.wait();
 }
 
@@ -589,6 +617,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn redacts_prefixed_tokens_glued_to_other_text() {
+        let t = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        for (before, after) in [("{\"token\":\"", "\"}"), ("API_KEY=", ""), ("key=", "&page=2"), ("https://user:", "@example.invalid/x"), ("a\\n", "\\nb"), ("x\u{200b}", "")] {
+            assert_eq!(redact(&format!("{before}{t}{after}")), format!("{before}[redacted]{after}"));
+        }
+        for plain in ["task-completion-notices", "docs/sk-SK/index.md", "see:ghp_short", "C:\\new\\table", "žluťoučký kůň\n"] {
+            assert_eq!(redact(plain), plain);
+        }
+    }
+
     fn sh(script: &str) -> Command {
         let mut c = Command::new("sh");
         c.args(["-c", script]);
@@ -610,6 +649,19 @@ mod tests {
         let (t, short) = (Instant::now(), Duration::from_millis(200));
         assert_eq!(run_cmd_both(&mut sh("sleep 20 & sleep 20"), short), None);
         assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+    }
+
+    /// Killing the grandchild first would let the shell reach its next command.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timed_out_command_does_not_carry_on() {
+        let marker = std::env::temp_dir().join(format!("workmap-carry-on-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("sleep 20; : > {}", sh_quote(&marker.to_string_lossy()));
+        for _ in 0..20 {
+            assert!(run_status(&mut sh(&script), Duration::from_millis(100)).is_err());
+            assert!(!marker.exists(), "command ran on after the timeout");
+        }
     }
 
     #[cfg(target_os = "linux")]
