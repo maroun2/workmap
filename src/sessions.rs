@@ -305,12 +305,10 @@ pub fn parse_claude(path: &Path) -> std::io::Result<Session> {
                 Some(Value::Array(blocks)) => {
                     for b in blocks {
                         match b.get("type").and_then(|x| x.as_str()) {
-                            Some("text") => {
-                                if v.get("toolUseResult").is_none() {
-                                    let t = b.get("text").and_then(|x| x.as_str()).unwrap_or("");
-                                    sess.prompt(ts, t, line);
-                                    sess.message(ts, "user", t, line);
-                                }
+                            Some("text") if v.get("toolUseResult").is_none() => {
+                                let t = b.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                                sess.prompt(ts, t, line);
+                                sess.message(ts, "user", t, line);
                             }
                             Some("tool_result") => {
                                 if let Some(i) = b.get("tool_use_id").and_then(|x| x.as_str()).and_then(|id| pending.remove(id)) {
@@ -558,10 +556,8 @@ pub fn parse_codex(path: &Path) -> std::io::Result<Session> {
                 sess.branch = p.pointer("/git/branch").and_then(|x| x.as_str()).map(str::to_string);
                 sess.touch(s(&p, "timestamp").and_then(|t| parse_iso(&t)).or(ts));
             }
-            ("turn_context", _) => {
-                if sess.cwd.is_none() {
-                    sess.cwd = s(&p, "cwd");
-                }
+            ("turn_context", _) if sess.cwd.is_none() => {
+                sess.cwd = s(&p, "cwd");
             }
             ("event_msg", "user_message") => {
                 sess.touch(ts);
