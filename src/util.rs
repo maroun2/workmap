@@ -2,7 +2,9 @@
 
 use std::io::{BufRead, Read};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// FNV-1a 64-bit. Deterministic across runs and platforms (unlike std's hasher).
@@ -160,7 +162,8 @@ pub fn chunks(text: &str, max: usize, max_chunks: usize) -> Vec<String> {
 pub fn redact(s: &str) -> String {
     let prefixes = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AKIA", "eyJ", "glpat-", "AIza"];
     let mut out = Vec::new();
-    for word in s.split(' ') {
+    // Each piece keeps its trailing whitespace, so layout survives redaction.
+    for word in s.split_inclusive(char::is_whitespace) {
         let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
         let lower = core.to_ascii_lowercase();
         let secretish = prefixes.iter().any(|p| core.starts_with(p) && core.len() > p.len() + 12)
@@ -175,7 +178,7 @@ pub fn redact(s: &str) -> String {
             out.push(word.to_string());
         }
     }
-    out.join(" ")
+    out.concat()
 }
 
 /// Result of a bounded line read.
@@ -229,25 +232,93 @@ pub fn read_head(path: &Path, cap: usize) -> std::io::Result<Vec<u8>> {
     Ok(v)
 }
 
+/// How long a pipe may stay open after its process has ended; only a surviving
+/// grandchild that inherited it takes this long.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// A child's pipe being drained (up to a cap) on a thread.
+struct Drain {
+    buf: Arc<Mutex<Vec<u8>>>,
+    eof: Receiver<()>,
+}
+
+impl Drain {
+    fn new(pipe: impl Read + Send + 'static, cap: u64) -> Drain {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (tx, eof) = mpsc::channel();
+        let shared = Arc::clone(&buf);
+        std::thread::spawn(move || {
+            let mut pipe = pipe.take(cap);
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+        Drain { buf, eof }
+    }
+
+    /// Output of an exited process. Waits at most [`PIPE_GRACE`] for EOF.
+    fn finish(self) -> Vec<u8> {
+        let _ = self.eof.recv_timeout(PIPE_GRACE);
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Pids of every process below `root`, read from `/proc` (empty elsewhere).
+fn descendants(root: u32) -> Vec<String> {
+    let parents: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            // `pid (name) state ppid ...`; the name may contain spaces and ')'.
+            let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+            Some((pid, ppid))
+        })
+        .collect();
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        let next: Vec<u32> = parents.iter().filter(|(_, pp)| *pp == tree[i]).map(|(p, _)| *p).collect();
+        tree.extend(next);
+        i += 1;
+    }
+    tree[1..].iter().map(u32::to_string).collect()
+}
+
+/// Kill a child and what it spawned (`git clone` leaves its transport and
+/// `index-pack` writing otherwise). Not a process group: Ctrl-C must still
+/// reach these commands.
+fn kill_tree(child: &mut Child) {
+    let below = descendants(child.id());
+    if !below.is_empty() {
+        let _ = Command::new("/bin/sh").args(["-c", "kill -s KILL \"$@\"", "sh"]).args(&below).stderr(Stdio::null()).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Run a command with a wall-clock timeout; returns stdout on success.
 pub fn run_cmd(cmd: &mut Command, timeout: Duration) -> Option<String> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = (&mut stdout).take(32 << 20).read_to_end(&mut v);
-        v
-    });
+    let reader = Drain::new(child.stdout.take()?, 32 << 20);
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let out = reader.join().ok()?;
+                let out = reader.finish();
                 return if st.success() { Some(String::from_utf8_lossy(&out).into_owned()) } else { None };
             }
             Ok(None) if start.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
@@ -261,31 +332,18 @@ pub fn run_cmd(cmd: &mut Command, timeout: Duration) -> Option<String> {
 /// timeout, like `run_cmd`.
 pub fn run_cmd_both(cmd: &mut Command, timeout: Duration) -> Option<String> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
-    let out_reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = (&mut stdout).take(32 << 20).read_to_end(&mut v);
-        v
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = (&mut stderr).take(32 << 20).read_to_end(&mut v);
-        v
-    });
+    let out_reader = Drain::new(child.stdout.take()?, 32 << 20);
+    let err_reader = Drain::new(child.stderr.take()?, 32 << 20);
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let mut out = out_reader.join().ok()?;
-                out.extend(err_reader.join().ok()?);
+                let mut out = out_reader.finish();
+                out.extend(err_reader.finish());
                 return if st.success() { Some(String::from_utf8_lossy(&out).into_owned()) } else { None };
             }
             Ok(None) if start.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_reader.join();
-                let _ = err_reader.join();
+                kill_tree(&mut child);
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
@@ -327,22 +385,16 @@ pub fn run_bounded(cmd: &mut Command, timeout: Duration, watch: Option<(&Path, u
             "could not start".to_string()
         }
     })?;
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
-    let reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = (&mut stdout).take(64 << 20).read_to_end(&mut v);
-        v
-    });
+    let reader = Drain::new(child.stdout.take().ok_or("no stdout")?, 64 << 20);
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let out = reader.join().map_err(|_| "output reader failed".to_string())?;
+                let out = reader.finish();
                 return if st.success() { Ok(String::from_utf8_lossy(&out).into_owned()) } else { Err(format!("exit code {}", st.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into()))) };
             }
             Ok(None) if start.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return Err(format!("timed out after {}s", timeout.as_secs()));
             }
             Ok(None) => {
@@ -350,8 +402,7 @@ pub fn run_bounded(cmd: &mut Command, timeout: Duration, watch: Option<(&Path, u
                     if last_check.elapsed() > Duration::from_millis(250) {
                         last_check = Instant::now();
                         if dir_bytes(dir) > max {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                            kill_tree(&mut child);
                             return Err(format!("exceeded the size cap of {} KiB", max / 1024));
                         }
                     }
@@ -528,5 +579,47 @@ mod tests {
         let s = redact("use ghp_abcdefghijklmnopqrstuvwxyz0123 now");
         assert!(s.contains("[redacted]") && !s.contains("ghp_abc"));
         assert_eq!(redact("plain words only"), "plain words only");
+    }
+
+    #[test]
+    fn redacts_tokens_next_to_newlines_and_tabs() {
+        for sep in ["\n", "\t", "\r\n"] {
+            let s = redact(&format!("notes:{sep}ghp_abcdefghijklmnopqrstuvwxyz0123{sep}done"));
+            assert_eq!(s, format!("notes:{sep}[redacted]{sep}done"), "separator {sep:?}");
+        }
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    /// A background grandchild inherits the pipe; the call must not wait for it.
+    #[test]
+    fn lingering_grandchild_does_not_block_a_finished_command() {
+        let (t, long) = (Instant::now(), Duration::from_secs(30));
+        assert_eq!(run_cmd(&mut sh("echo hi; sleep 20 &"), long).as_deref(), Some("hi\n"));
+        assert_eq!(run_cmd_both(&mut sh("echo hi; sleep 20 &"), long).as_deref(), Some("hi\n"));
+        assert_eq!(run_status(&mut sh("echo hi; sleep 20 &"), long).as_deref(), Ok("hi\n"));
+        assert!(t.elapsed() < Duration::from_secs(15), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn timeout_holds_when_a_grandchild_keeps_the_pipe_open() {
+        let (t, short) = (Instant::now(), Duration::from_millis(200));
+        assert_eq!(run_cmd_both(&mut sh("sleep 20 & sleep 20"), short), None);
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_kills_grandchildren() {
+        let marker = std::env::temp_dir().join(format!("workmap-grandchild-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("(sleep 1; : > {}) & sleep 20", sh_quote(&marker.to_string_lossy()));
+        assert!(run_status(&mut sh(&script), Duration::from_millis(300)).is_err());
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!marker.exists(), "grandchild survived the timeout");
     }
 }
