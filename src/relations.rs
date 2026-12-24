@@ -700,7 +700,7 @@ fn source_line(path: &str, line: usize, max: usize) -> Option<String> {
     let bytes = crate::util::read_head(Path::new(path), 256 << 10).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let l = text.lines().nth(line.checked_sub(1)?)?;
-    Some(crate::util::redact(&clip(&crate::git::scrub_urls(l.trim()), max)))
+    Some(crate::util::redact_clip(&crate::git::scrub_urls(l.trim()), max))
 }
 
 /// One evidence line: what, where (an expandable reference plus line, or a

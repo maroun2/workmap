@@ -3,7 +3,7 @@
 //! commit subjects, natural-language conversation messages). It never stores
 //! whole source files, tool payloads or credentials.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::Path;
 
 pub const SCHEMA: &str = r#"
@@ -171,7 +171,10 @@ CREATE TABLE IF NOT EXISTS scans (
 "#;
 
 /// Bump when session parsers or derived passages change what they extract.
-pub const PARSER_VERSION: i64 = 6;
+pub const PARSER_VERSION: i64 = 7;
+
+/// First version whose stored text went through today's redaction rules.
+const REDACTION_VERSION: i64 = 7;
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -187,11 +190,64 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         // but force a re-parse; and force checkouts to rebuild docs/commit passages.
         c.execute("UPDATE source_files SET mtime=-1 WHERE status IN ('parsed','error')", [])?;
         c.execute("UPDATE nodes SET meta=json_remove(meta,'$.sig') WHERE kind='checkout'", [])?;
-        c.execute_batch(&format!("PRAGMA user_version={PARSER_VERSION};"))?;
     }
     repair_trailing_slash_files(&c)?;
     ensure_stem_index(&c)?;
+    if v != PARSER_VERSION {
+        // Not every row is rebuilt by a scan: transcripts deleted since, remote
+        // entries. The version is set only once their text is clean.
+        if v > 0 && v < REDACTION_VERSION {
+            redact_stored(&c)?;
+        }
+        c.execute_batch(&format!("PRAGMA user_version={PARSER_VERSION};"))?;
+    }
     Ok(c)
+}
+
+/// Run today's redaction over text an earlier version stored.
+fn redact_stored(c: &Connection) -> rusqlite::Result<()> {
+    use crate::util::redact;
+    // Take the write lock at once: a second process then waits its turn
+    // instead of failing halfway.
+    let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+    for (table, column) in [("passages", "text"), ("passages", "title"), ("passages", "heading"), ("nodes", "label"), ("raw_links", "note"), ("remote_repos", "description")] {
+        // Passage updates reach both search tables through their triggers.
+        let mut read = tx.prepare(&format!("SELECT rowid, {column} FROM {table} WHERE rowid>?1 ORDER BY rowid LIMIT 500"))?;
+        let mut write = tx.prepare(&format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"))?;
+        let mut last = 0i64;
+        loop {
+            let rows: Vec<(i64, String)> = read.query_map([last], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            let Some(end) = rows.last().map(|r| r.0) else { break };
+            last = end;
+            for (id, text) in rows {
+                let clean = redact(&text);
+                if clean != text {
+                    write.execute(params![id, clean])?;
+                }
+            }
+        }
+    }
+    fn scrub(v: &mut serde_json::Value, key: &str) -> bool {
+        match v {
+            serde_json::Value::String(s) if matches!(key, "text" | "description") => {
+                let clean = redact(s);
+                let changed = clean != *s;
+                *s = clean;
+                changed
+            }
+            serde_json::Value::Array(a) => a.iter_mut().fold(false, |done, x| scrub(x, key) | done),
+            serde_json::Value::Object(o) => o.iter_mut().fold(false, |done, (k, x)| scrub(x, k) | done),
+            _ => false,
+        }
+    }
+    let metas: Vec<(String, String)> = tx.prepare("SELECT id, meta FROM nodes")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (id, meta) in metas {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&meta) else { continue };
+        if scrub(&mut value, "") {
+            tx.execute("UPDATE nodes SET meta=?2 WHERE id=?1", params![id, value.to_string()])?;
+        }
+    }
+    tx.commit()
 }
 
 /// Indexes written before the stemmed table existed have passages but no stem

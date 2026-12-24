@@ -106,7 +106,7 @@ impl Session {
         if t.is_empty() || is_injected(t) {
             return;
         }
-        let p = (ts.unwrap_or(0), redact(&clip(t, 240)), line);
+        let p = (ts.unwrap_or(0), crate::util::redact_clip(t, 240), line);
         if self.first_prompt.is_none() {
             self.first_prompt = Some(p.clone());
         }
@@ -129,8 +129,9 @@ impl Session {
             self.messages_capped = true;
             return;
         }
-        let kept: String = t.chars().take(MSG_CHARS).collect();
-        let kept = redact(&kept);
+        // Redact a little past the cap: a secret cut in half loses its shape.
+        let wide: String = t.chars().take(MSG_CHARS + 512).collect();
+        let kept: String = redact(&wide).chars().take(MSG_CHARS).collect();
         self.msg_bytes += kept.len();
         let seq = self.messages.len() + 1;
         self.messages.push(Msg { line, seq, ts, speaker, text: kept });
@@ -389,7 +390,7 @@ pub fn parse_claude(path: &Path) -> std::io::Result<Session> {
             if let Some(m) = crate::util::read_head(&meta_path, 64 << 10).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
                 link.tool_use_id = s(&m, "toolUseId");
                 link.agent_type = s(&m, "agentType");
-                link.description = s(&m, "description").map(|d| redact(&clip(&d, 100)));
+                link.description = s(&m, "description").map(|d| crate::util::redact_clip(&d, 100));
                 if link.tool_use_id.is_some() {
                     ev.push("meta.json toolUseId = the parent's Agent tool call".to_string());
                 }

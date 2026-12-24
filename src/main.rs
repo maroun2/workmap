@@ -11,6 +11,7 @@ mod hook;
 mod hook_prompt;
 mod install;
 mod overview;
+mod redact;
 mod relations;
 mod remote;
 mod resume;
@@ -20,6 +21,8 @@ mod sessions;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_redact;
 #[cfg(test)]
 mod testutil;
 mod trust;

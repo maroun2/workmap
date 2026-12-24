@@ -158,53 +158,14 @@ pub fn chunks(text: &str, max: usize, max_chunks: usize) -> Vec<String> {
     out
 }
 
-const SECRET_PREFIXES: [&str; 11] = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AKIA", "eyJ", "glpat-", "AIza"];
+pub use crate::redact::redact;
 
-fn has_secret_prefix(token: &str) -> bool {
-    SECRET_PREFIXES.iter().any(|p| token.starts_with(p) && token.len() > p.len() + 12)
-}
-
-/// Redact prefixed tokens glued to other text: `{"token":"ghp_…"}`, `key=sk-…`,
-/// URL userinfo, or a JSON-escaped `\n` in front of the token.
-fn redact_embedded(word: &str) -> String {
-    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let mut out = String::with_capacity(word.len());
-    let mut rest = word;
-    while let Some(start) = rest.find(part) {
-        out.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let (mut token, tail) = rest.split_at(rest.find(|c: char| !part(c)).unwrap_or(rest.len()));
-        if out.ends_with('\\') && token.starts_with(['n', 'r', 't']) {
-            out.push_str(&token[..1]);
-            token = &token[1..];
-        }
-        out.push_str(if has_secret_prefix(token) { "[redacted]" } else { token });
-        rest = tail;
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Replace secret-looking tokens before anything is stored or printed.
-pub fn redact(s: &str) -> String {
-    let mut out = Vec::new();
-    // Each piece keeps its trailing whitespace, so layout survives redaction.
-    for word in s.split_inclusive(char::is_whitespace) {
-        let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-        let lower = core.to_ascii_lowercase();
-        let secretish = has_secret_prefix(core)
-            || (core.len() >= 32
-                && core.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                && core.chars().any(|c| c.is_ascii_digit())
-                && core.chars().any(|c| c.is_ascii_alphabetic()))
-            || ((lower.contains("password=") || lower.contains("token=") || lower.contains("secret=")) && core.len() > 10);
-        if secretish {
-            out.push(word.replace(core, "[redacted]"));
-        } else {
-            out.push(redact_embedded(word));
-        }
-    }
-    out.concat()
+/// [`clip`] of the redacted text. Redacting first matters: a secret cut at the
+/// clip edge would lose the shape that gives it away.
+pub fn redact_clip(s: &str, max: usize) -> String {
+    let limit = max.saturating_mul(8).saturating_add(4096);
+    let end = s.char_indices().nth(limit).map_or(s.len(), |x| x.0);
+    clip(&redact(&s[..end]), max)
 }
 
 /// Result of a bounded line read.

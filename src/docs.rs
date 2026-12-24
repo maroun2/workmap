@@ -80,7 +80,7 @@ pub fn analyze_markdown(text: &str, max_excerpts: usize, max_refs: usize) -> Doc
         }
         if !in_fence && need_excerpt && !line.is_empty() && !line.starts_with("<!--") && !line.starts_with('|') && !line.starts_with("---") {
             if info.excerpts.len() < max_excerpts {
-                info.excerpts.push(Excerpt { line: line_no, heading: heading.clone(), text: crate::util::redact(&crate::util::clip(line, 220)) });
+                info.excerpts.push(Excerpt { line: line_no, heading: heading.clone(), text: crate::util::redact_clip(line, 220) });
             }
             need_excerpt = false;
         }

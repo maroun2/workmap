@@ -481,12 +481,12 @@ fn index_repo(
         }
         for cm in &log {
             let cid = stable_id("commit", &cm.sha);
-            let label = format!("{} {}", &cm.sha[..cm.sha.len().min(8)], redact(&clip(&cm.subject, 100)));
+            let label = format!("{} {}", &cm.sha[..cm.sha.len().min(8)], crate::util::redact_clip(&cm.subject, 100));
             let meta = json!({"sha": cm.sha, "author": cm.author, "files": cm.files.len()});
             db::upsert_node(tx, &NodeRow { id: &cid, kind: "commit", label: &label, path: None, repo_id: Some(&repo_id), checkout_id: None, ts: Some(cm.ts), meta: &meta })?;
             db::add_edge(tx, &EdgeRow { src: &co_id, dst: &cid, kind: "history", strength: "structural", source_path: "", source_line: 0, ts: Some(cm.ts), note: "", origin: &co_id })?;
             let files: Vec<&str> = cm.files.iter().take(20).map(|f| f.1.as_str()).collect();
-            let ctext = format!("{} {} {}", redact(&clip(&cm.subject, 300)), cm.author, files.join(" "));
+            let ctext = format!("{} {} {}", crate::util::redact_clip(&cm.subject, 300), cm.author, files.join(" "));
             db::add_passage(
                 tx,
                 &db::Passage {
@@ -754,7 +754,8 @@ pub(crate) fn doc_passages(tx: &Connection, text: &str, id: &str, label: &str, a
     }
     let mut n = 0;
     for (start, heading, slug, end) in parts {
-        let body = lines[start.saturating_sub(1)..(end - 1).min(lines.len())].join("\n");
+        let body = redact(&crate::git::scrub_urls(&lines[start.saturating_sub(1)..(end - 1).min(lines.len())].join("\n")));
+        let heading = redact(&heading);
         for (k, chunk) in crate::util::chunks(&body, 1500, 3).into_iter().enumerate() {
             if n >= 80 {
                 return Ok(());
@@ -775,7 +776,7 @@ pub(crate) fn doc_passages(tx: &Connection, text: &str, id: &str, label: &str, a
                     ts: mtime,
                     title: label,
                     heading: &heading,
-                    text: &redact(&crate::git::scrub_urls(&chunk)),
+                    text: &chunk,
                     origin,
                 },
             )?;
