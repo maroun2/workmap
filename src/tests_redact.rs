@@ -233,6 +233,8 @@ const SECRETS: &[(&str, &str)] = &[
     ("telegram url", "https://api.telegram.org/bot{=num:9}:AA{url:33}/getMe"),
     ("hex after a naming word", "I generated the signing secret, it is {hex:64}"),
     ("hex under a naming line", "your API key:\n{hex:32}"),
+    ("hex after a shared secret", "the shared secret:\n{hex:64}"),
+    ("hex after a revoked key", "I revoked the old api key, new one:\n{hex:32}"),
     ("shadow line", "root:$6${b62:16}${b62:86}:19000:0:99999:7:::"),
     ("curl long user", "curl --user=admin:{upw:12} https://example.com"),
     ("curl attached user", "curl -uadmin:{upw:12} https://example.com"),
@@ -527,6 +529,12 @@ const ORDINARY: &[&str] = &[
     "  password: hashedPassword",
     "  password: Optional",
     "  sharedSecret: Uint8Array",
+    "    password: SecretStr",
+    "    token: AccessToken",
+    "  secret: SecretKey",
+    "  token: CsrfToken",
+    "  password: TextField",
+    "secret of the previous commit {hex:40}",
 ];
 
 fn measure(redact: fn(&str) -> String, shapes: &[(&str, &str)], rounds: usize) -> (usize, usize, Vec<String>) {

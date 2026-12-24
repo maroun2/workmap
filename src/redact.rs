@@ -787,11 +787,18 @@ fn is_lone_value(s: &str, name_at: usize, name_end: usize, name: Name, v: &Value
         // `Welcome123`; `bcrypt2` and `utf8mb4` stay.
         lower && upper
     } else if lower && upper {
-        // Letters only and random, not `hashedPassword`.
-        turns(value) >= 0.3 || (wordish(value) <= 0.6 && turns(value) >= 0.2)
+        // Letters only and random, not `hashedPassword` or `SecretStr`.
+        !is_camel(value) && (turns(value) >= 0.3 || (wordish(value) <= 0.6 && turns(value) >= 0.2))
     } else {
         name == Name::Password && lower && !value.contains("pass") && !STATE.contains(&value)
     }
+}
+
+/// `AccessToken`, `csrfToken`: every capital starts a word of three letters or
+/// more, as in type and variable names.
+fn is_camel(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.iter().enumerate().all(|(i, c)| !c.is_ascii_uppercase() || b.get(i + 1..i + 3).is_some_and(|next| next.iter().all(u8::is_ascii_lowercase)))
 }
 
 /// `password: |` followed by indented lines.
@@ -1291,7 +1298,9 @@ fn is_random(s: &str, a: usize, t: &str) -> bool {
         let mut lines = lead.rsplit('\n');
         let near = format!("{} {}", lines.next().unwrap_or(""), lines.next().unwrap_or("")).to_ascii_lowercase();
         let named = ["secret", "api key", "apikey", "api_key", "api-key", "private key", "signing key"].iter().any(|k| near.contains(k));
-        if named && !["commit", "sha", "hash", "digest", "rev", "etag", "md5", "checksum", " id"].iter().any(|k| near.contains(k)) {
+        // Whole words: `shared` is not `sha`, `revoked` is not `rev`.
+        let hash = near.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ["commit", "sha", "sha1", "sha256", "sha512", "hash", "digest", "rev", "etag", "md5", "checksum", "id"].contains(&w));
+        if named && !hash {
             return true;
         }
     }
