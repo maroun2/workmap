@@ -171,10 +171,10 @@ CREATE TABLE IF NOT EXISTS scans (
 "#;
 
 /// Bump when session parsers or derived passages change what they extract.
-pub const PARSER_VERSION: i64 = 7;
+pub const PARSER_VERSION: i64 = 8;
 
 /// First version whose stored text went through today's redaction rules.
-const REDACTION_VERSION: i64 = 7;
+pub const REDACTION_VERSION: i64 = 8;
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -195,22 +195,56 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     ensure_stem_index(&c)?;
     if v != PARSER_VERSION {
         // Not every row is rebuilt by a scan: transcripts deleted since, remote
-        // entries. The version is set only once their text is clean.
+        // entries. The version is set only once their text is clean and the old
+        // bytes are gone, so an interrupted or blocked run is done again.
         if v > 0 && v < REDACTION_VERSION {
             redact_stored(&c)?;
+            if let Err(e) = drop_old_bytes(&c) {
+                eprintln!("workmap: old text is still in the index file ({e}); the next run tries again");
+                return Ok(c);
+            }
         }
         c.execute_batch(&format!("PRAGMA user_version={PARSER_VERSION};"))?;
     }
     Ok(c)
 }
 
+/// Rewritten rows leave their old bytes in the search index segments, in free
+/// pages and in the write-ahead log. Remove all three.
+fn drop_old_bytes(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "PRAGMA secure_delete=ON;
+         INSERT INTO passages_fts(passages_fts) VALUES('optimize');
+         INSERT INTO passages_stem(passages_stem) VALUES('optimize');
+         VACUUM;",
+    )?;
+    // VACUUM writes through the log: the file is clean once the log is emptied.
+    let blocked: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if blocked != 0 {
+        return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some("another process is reading it".into())));
+    }
+    Ok(())
+}
+
 /// Run today's redaction over text an earlier version stored.
-fn redact_stored(c: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn redact_stored(c: &Connection) -> rusqlite::Result<()> {
     use crate::util::redact;
     // Take the write lock at once: a second process then waits its turn
     // instead of failing halfway.
+    c.execute_batch("PRAGMA secure_delete=ON;")?;
     let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
-    for (table, column) in [("passages", "text"), ("passages", "title"), ("passages", "heading"), ("nodes", "label"), ("raw_links", "note"), ("remote_repos", "description")] {
+    const COLUMNS: [(&str, &str); 9] = [
+        ("passages", "text"),
+        ("passages", "title"),
+        ("passages", "heading"),
+        ("nodes", "label"),
+        ("excerpts", "text"),
+        ("excerpts", "heading"),
+        ("edges", "note"),
+        ("raw_links", "note"),
+        ("remote_repos", "description"),
+    ];
+    for (table, column) in COLUMNS {
         // Passage updates reach both search tables through their triggers.
         let mut read = tx.prepare(&format!("SELECT rowid, {column} FROM {table} WHERE rowid>?1 ORDER BY rowid LIMIT 500"))?;
         let mut write = tx.prepare(&format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"))?;
@@ -229,7 +263,7 @@ fn redact_stored(c: &Connection) -> rusqlite::Result<()> {
     }
     fn scrub(v: &mut serde_json::Value, key: &str) -> bool {
         match v {
-            serde_json::Value::String(s) if matches!(key, "text" | "description") => {
+            serde_json::Value::String(s) if matches!(key, "text" | "description" | "title") => {
                 let clean = redact(s);
                 let changed = clean != *s;
                 *s = clean;
@@ -246,6 +280,12 @@ fn redact_stored(c: &Connection) -> rusqlite::Result<()> {
         if scrub(&mut value, "") {
             tx.execute("UPDATE nodes SET meta=?2 WHERE id=?1", params![id, value.to_string()])?;
         }
+    }
+    // A doc section is addressed by a slug of its heading, lowercased.
+    let headed: Vec<(i64, String)> =
+        tx.prepare("SELECT id, heading FROM passages WHERE kind='doc' AND instr(heading,'[redacted]')")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (id, heading) in headed {
+        tx.execute("UPDATE passages SET loc=?2 WHERE id=?1", params![id, crate::util::slug(&heading)])?;
     }
     tx.commit()
 }

@@ -70,9 +70,9 @@ pub fn analyze_markdown(text: &str, max_excerpts: usize, max_refs: usize) -> Doc
             let h = line.trim_start_matches('#').trim();
             if !h.is_empty() {
                 info.headings += 1;
-                heading = h.to_string();
+                heading = crate::util::redact(h);
                 if info.title.is_none() {
-                    info.title = Some(crate::util::clip(h, 100));
+                    info.title = Some(crate::util::redact_clip(h, 100));
                 }
                 need_excerpt = true;
                 continue;
@@ -160,11 +160,13 @@ pub fn sections(text: &str) -> Vec<Section> {
         if level > 6 || h.is_empty() || !t[level..].starts_with(' ') {
             continue;
         }
-        let base = crate::util::slug(h);
+        // The slug is made from the redacted heading: it is stored and printed too.
+        let h = crate::util::redact(h);
+        let base = crate::util::slug(&h);
         let n = seen.entry(base.clone()).or_insert(0);
         let slug = if *n == 0 { base.clone() } else { format!("{base}-{n}") };
         *n += 1;
-        out.push(Section { line: i + 1, level, heading: h.to_string(), slug });
+        out.push(Section { line: i + 1, level, heading: h, slug });
     }
     out
 }

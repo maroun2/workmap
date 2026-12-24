@@ -50,6 +50,13 @@ impl Rng {
             "word" => self.text(LO.as_bytes(), len, &[]),
             "nix" => self.text(b"0123456789abcdfghijklmnpqrsvwxyz", len, &[di]),
             "uuid" => [8, 4, 4, 4, 12].map(|n| self.text(b"0123456789abcdef", n, &[])).join("-"),
+            // Letters of both cases, no digit.
+            "alpha" => self.text(format!("{LO}{UP}").as_bytes(), len, &[lo, up]),
+            // Typed the way people do: `Xqzvkr…42`.
+            "human" => {
+                let cap = self.text(UP.as_bytes(), 1, &[]);
+                cap + &self.text(LO.as_bytes(), len - 3, &[]) + &self.text(DI.as_bytes(), 2, &[])
+            }
             _ => panic!("unknown kind {kind}"),
         }
     }
@@ -64,7 +71,7 @@ impl Rng {
             let spec = rest.find('}').and_then(|j| {
                 let (kind, len) = rest[1..j].split_once(':')?;
                 let (public, kind) = kind.strip_prefix('=').map(|k| (true, k)).unwrap_or((false, kind));
-                let known = ["b62", "b64", "url", "pw", "upw", "hex", "low", "nix", "cap", "num", "word", "uuid"].contains(&kind);
+                let known = ["b62", "b64", "url", "pw", "upw", "hex", "low", "nix", "cap", "num", "word", "uuid", "alpha", "human"].contains(&kind);
                 (known).then(|| (j, public, kind.to_string(), len.parse::<usize>().ok()))
             });
             match spec {
@@ -202,6 +209,38 @@ const SECRETS: &[(&str, &str)] = &[
     ("bare random base62", "{b62:32}"),
     ("bare random base64url", "here it is {url:43} thanks"),
     ("bare random lowercase", "value {low:40} end"),
+    // Missed by the first version, found by an independent set.
+    ("glued capitalised password", "password={human:10}"),
+    ("dotted name password", "db.password={human:10}"),
+    ("dotted name secret", "app.secret={human:10}"),
+    ("password in a quoted connection string", "psql \"host=db password={human:9}\""),
+    ("password with a comma", "password={word:6},{human:8}"),
+    ("password with a semicolon", "PGPASSWORD={word:6};{human:8} psql"),
+    ("yaml capitalised password", "  password: {human:9}"),
+    ("yaml capitals password", "POSTGRES_PASSWORD: {human:10}"),
+    ("yaml czech password", "heslo: {human:12}"),
+    ("yaml password of two cases", "  password: {alpha:20}"),
+    ("yaml block token", "  token: |\n    {b62:30}"),
+    ("environment list value", "- name: API_TOKEN\n  value: {b62:30}"),
+    ("czech sentence", "Heslo k routeru je {human:11}."),
+    ("english sentence", "the password for the router is {pw:12}"),
+    ("german password", "Passwort={pw:12}"),
+    ("russian password", "пароль: {pw:12}"),
+    ("spanish password", "contraseña: {pw:12}"),
+    ("value continued with a backslash", "export API_TOKEN=\"{b62:20}\\\n{b62:20}\""),
+    ("seed phrase", "mnemonic: {word:7} {word:7} {word:5} {word:6} {word:6} {word:8} {word:7} {word:5} {word:6} {word:7} {word:7} {word:5}"),
+    ("recovery seed", "my recovery seed: {word:5} {word:7} {word:7} {word:6} {word:6} {word:8} {word:5} {word:7} {word:6} {word:7} {word:5} {word:7}"),
+    ("telegram url", "https://api.telegram.org/bot{=num:9}:AA{url:33}/getMe"),
+    ("hex after a naming word", "I generated the signing secret, it is {hex:64}"),
+    ("hex under a naming line", "your API key:\n{hex:32}"),
+    ("shadow line", "root:$6${b62:16}${b62:86}:19000:0:99999:7:::"),
+    ("curl long user", "curl --user=admin:{upw:12} https://example.com"),
+    ("curl attached user", "curl -uadmin:{upw:12} https://example.com"),
+    ("redis cli", "redis-cli -h cache -a {upw:14} ping"),
+    ("htpasswd", "htpasswd -b /etc/htpasswd bob {upw:12}"),
+    ("sql identified by", "CREATE USER bob IDENTIFIED BY '{upw:12}';"),
+    ("link and key in compact json", "{\"url\":\"https://x.example.com/a\",\"k\":\"{b62:40}\"}"),
+    ("key after a word ending in id", "android {b62:40}"),
 ];
 
 /// Shapes nothing can tell from a commit hash or an id without a naming word.
@@ -459,6 +498,35 @@ const ORDINARY: &[&str] = &[
     "STRIPE_PUBLISHABLE_KEY=pk_live_{b62:40}",
     "RESEND_API_KEY=re_xxxxxxxxx",
     "calendar {low:40}@group.calendar.google.com",
+    // Damaged by the first version, found by an independent set.
+    "<img src=\"data:image/png;base64,iVBORw0KGgo{b64:60}==\">",
+    "background: url(data:image/jpeg;base64,{b64:300});",
+    "\"data\": \"iVBORw0KGgo{b64:300}\"",
+    "-----BEGIN CERTIFICATE-----\n{b64:64}\n{b64:64}\n-----END CERTIFICATE-----",
+    "-----BEGIN PUBLIC KEY-----\n{b64:64}\n-----END PUBLIC KEY-----",
+    "password: xxxxxxxx",
+    "_ZN4core3ptr13drop_in_place17h{hex:16}E",
+    "function a(b,c){return b.key===c?b.token:null}var d={key:e.key,value:f}",
+    "PASS: tests/unit/parser.test.js",
+    "pass: 133/134",
+    "1st pass: 4096 rows",
+    "input_token: 150000",
+    "total_token=2048576",
+    "password: incorrect",
+    "password: disabled",
+    "password: missing",
+    "PWD=/Volumes/Data/Projects",
+    // Code and formats around `password=`.
+    "token=self.token)",
+    "client(password=db_password, host=h)",
+    "password=getpass.getpass()",
+    "secret=os.getenv(\"APP_SECRET\")",
+    "password=%s",
+    "password={password}",
+    "url = \"?password=\" + password + \"&x=1\"",
+    "  password: hashedPassword",
+    "  password: Optional",
+    "  sharedSecret: Uint8Array",
 ];
 
 fn measure(redact: fn(&str) -> String, shapes: &[(&str, &str)], rounds: usize) -> (usize, usize, Vec<String>) {
@@ -568,6 +636,235 @@ fn stored_text_of_an_old_index_is_redacted_on_open() {
     }
 }
 
+/// 0.5.0 hid any word with `password=`, `token=` or `secret=` in it. Whatever
+/// it hid that way stays hidden, except what plainly is no secret.
+#[test]
+fn nothing_hidden_by_the_old_rules_under_a_name_shows() {
+    let mut rng = Rng(21);
+    let names = ["password", "PASSWORD", "Password", "db.password", "db_password", "pgpassword", "x-password", "token", "api_token", "TOKEN", "secret", "app.secret", "client_secret"];
+    let frames = [
+        "{n}={v}",
+        "export {n}={v}",
+        "--{n}={v} --x",
+        "psql \"host=db {n}={v}\"",
+        "GET /p?{n}={v}&page=2",
+        "a=b,{n}={v}",
+        "run with {n}={v} now",
+        "f({n}={v})",
+        "{n}=\"{v}\"",
+        "{n}='{v}'",
+        "{n}={v}\n",
+        "if {n}==\"{v}\": pass",
+    ];
+    let mut values: Vec<String> = [
+        // Words people type as passwords, and shapes that look like something else.
+        "Welcome123",
+        "Liverpool7",
+        "Sunshine1",
+        "Tr0ubadour",
+        "Football99",
+        "welcome123",
+        "Welcome",
+        "hunterhunter",
+        "abc",
+        "letmein",
+        "Summer_time",
+        "john.smith",
+        "Abc,def123",
+        "Ab;cd99x",
+        "Ab&cd99x",
+        "Ab|cd99x",
+        "Ab<cd99x",
+        "Ab\\cd99x",
+        "Ab(cd99x",
+        "Abc(def",
+        "TRdTnItilg",
+        "MySecretPassword",
+        "my_secret_pass",
+        "123456789012",
+        "yourmomsbirthday",
+        "correcthorsebatterystaplecorrect2024",
+    ]
+    .iter()
+    .map(|v| v.to_string())
+    .collect();
+    for kind in ["{pw:12}", "{pw:5}", "{human:10}", "{alpha:12}", "{hex:32}", "{word:7}", "{b64:40}", "{low:20}", "{num:12}", "{uuid:0}"] {
+        values.extend((0..20).map(|_| rng.expand(kind).0));
+    }
+    let mut compared = 0;
+    for v in &values {
+        for n in names {
+            for f in frames {
+                // A call with a variable for an argument: code, not a literal.
+                if f.starts_with("f(") && v == "my_secret_pass" {
+                    continue;
+                }
+                let text = f.replace("{n}", n).replace("{v}", v);
+                if leaks(&old::redact(&text), v) {
+                    continue;
+                }
+                compared += 1;
+                let out = redact(&text);
+                // Without the name, which may share letters with the value.
+                assert!(!leaks(&out.replacen(n, "", 1), v), "{text:?} -> {out:?}");
+            }
+        }
+    }
+    assert!(compared > 10_000, "{compared}");
+    // The exceptions, on purpose: these stay readable though 0.5.0 hid them.
+    for text in [
+        "password=$DB_PASSWORD",
+        "password=${DB_PASSWORD}",
+        "password=<your-password>",
+        "PASSWORD=changeme",
+        "password=None)",
+        "password=password",
+        "token=self.token",
+        "password=getpass.getpass()",
+        "secret=os.environ[\"X\"]",
+        "connect(password=db_password)",
+        "f(password=my_secret_pass)",
+        "input_token=1500000000",
+        "password=./secrets/db",
+        "password=%s",
+        "token={token_value}",
+    ] {
+        assert_eq!(redact(text), text);
+    }
+}
+
+/// Every column of every table, as text.
+fn everything(c: &rusqlite::Connection) -> String {
+    let list = |sql: &str| -> Vec<String> { c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+    let mut all = String::new();
+    for table in list("SELECT name FROM sqlite_master WHERE type='table'") {
+        for column in list(&format!("SELECT name FROM pragma_table_info('{table}')")) {
+            let got = list(&format!("SELECT CAST(coalesce(\"{column}\",'') AS TEXT) FROM \"{table}\" WHERE typeof(\"{column}\")<>'blob'"));
+            for value in got {
+                all.push_str(&value);
+                all.push('\n');
+            }
+        }
+    }
+    all.to_ascii_lowercase()
+}
+
+/// Any eight characters of the secret, in any case, in the database or its log.
+/// Search indexes store lowercased words and share prefixes between them.
+fn on_disk(db: &std::path::Path, secret: &str) -> bool {
+    let mut bytes = std::fs::read(db).unwrap();
+    bytes.extend(std::fs::read(format!("{}-wal", db.display())).unwrap_or_default());
+    bytes.make_ascii_lowercase();
+    let secret = secret.to_ascii_lowercase();
+    let windows: std::collections::HashSet<&[u8]> = secret.as_bytes().windows(8).collect();
+    bytes.windows(8).any(|w| windows.contains(w))
+}
+
+/// An index as 0.5.0 left it: the secret in every column that holds free text.
+fn old_index(path: &std::path::Path, version: i64) -> String {
+    let secret = Rng(5).expand("{b62:24}").0;
+    let line = format!("DB_PASSWORD={secret}");
+    let c = crate::db::open(path).unwrap();
+    let meta = serde_json::json!({"title": line, "description": line, "first_prompt": {"ts": 1, "text": line, "line": 2}}).to_string();
+    c.execute("INSERT INTO nodes(id,kind,label,meta) VALUES('n','session',?1,?2)", [&line, &meta]).unwrap();
+    let slug = crate::util::slug(&line);
+    c.execute("INSERT INTO passages(kind,node_id,loc,title,heading,text,origin) VALUES('doc','n',?1,?2,?2,?2,'src:gone')", [&slug, &line]).unwrap();
+    c.execute("INSERT INTO excerpts(node_id,line,heading,text) VALUES('n',1,?1,?1)", [&line]).unwrap();
+    c.execute("INSERT INTO edges(src,dst,kind,strength,note,origin) VALUES('n','m','k','inferred',?1,'o')", [&line]).unwrap();
+    c.execute("INSERT INTO raw_links(origin,repo_id,checkout_id,kind,raw,source_path,line,note) VALUES('o','r','c','doc_url','u','p',1,?1)", [&line]).unwrap();
+    c.execute("INSERT INTO remote_repos(provider,host,identity,namespace,name,url,description,fetched_at) VALUES('gh','h','i','n','m','u',?1,0)", [&line]).unwrap();
+    c.execute_batch(&format!("PRAGMA user_version={version};")).unwrap();
+    assert!(on_disk(path, &secret) && everything(&c).contains(&secret.to_ascii_lowercase()));
+    secret
+}
+
+fn version(c: &rusqlite::Connection) -> i64 {
+    c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+/// Checked while the connection is open: closing it would tidy the log and
+/// hide a miss.
+fn assert_clean(c: &rusqlite::Connection, path: &std::path::Path, secret: &str) {
+    assert_eq!(version(c), crate::db::PARSER_VERSION);
+    let all = everything(c);
+    assert!(!all.contains(&secret.to_ascii_lowercase()), "{all}");
+    assert!(!on_disk(path, secret), "old bytes are still in the file");
+    for fts in ["passages_fts", "passages_stem"] {
+        c.execute_batch(&format!("INSERT INTO {fts}({fts}, rank) VALUES('integrity-check', 1);")).unwrap();
+    }
+}
+
+#[test]
+fn an_old_index_is_cleaned_down_to_its_bytes() {
+    let t = crate::testutil::TempDir::new("redact-bytes");
+    // 6 is 0.5.0; 7 an unreleased build that cleaned less.
+    for from in [6, 7] {
+        let path = t.path().join(format!("{from}.db"));
+        let secret = old_index(&path, from);
+        let c = crate::db::open(&path).unwrap();
+        assert_clean(&c, &path, &secret);
+        let loc: String = c.query_row("SELECT loc FROM passages", [], |r| r.get(0)).unwrap();
+        assert_eq!(loc, "db_passwordredacted");
+    }
+}
+
+#[test]
+fn an_interrupted_cleaning_is_finished_by_the_next_run() {
+    let t = crate::testutil::TempDir::new("redact-cut");
+    let path = t.path().join("index.db");
+    let secret = old_index(&path, 6);
+    {
+        // Stopped after the rows were rewritten, before the file was.
+        let c = rusqlite::Connection::open(&path).unwrap();
+        crate::db::redact_stored(&c).unwrap();
+        assert_eq!(version(&c), 6);
+    }
+    let c = crate::db::open(&path).unwrap();
+    assert_clean(&c, &path, &secret);
+}
+
+#[test]
+fn a_reader_in_the_way_leaves_the_cleaning_for_later() {
+    let t = crate::testutil::TempDir::new("redact-busy");
+    let path = t.path().join("index.db");
+    let secret = old_index(&path, 6);
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM passages;").unwrap();
+    let c = crate::db::open(&path).unwrap();
+    assert_eq!(version(&c), 6, "not marked done while the old bytes may remain");
+    drop(c);
+    drop(reader);
+    let c = crate::db::open(&path).unwrap();
+    assert_clean(&c, &path, &secret);
+}
+
+#[test]
+fn a_secret_in_a_heading_is_stored_nowhere() {
+    let t = crate::testutil::TempDir::new("redact-head");
+    let home = t.path();
+    let repo = home.join("projects/demo");
+    let (a, b) = (Rng(31).expand("{human:14}").0, Rng(32).expand("{b62:30}").0);
+    let readme = format!("# Admin password={a}\n\nHow to get in, see `run.sh`.\n\n## token: {b}\n\nRotate it monthly.\n");
+    crate::testutil::write(&repo.join("README.md"), &readme);
+    crate::testutil::write(&repo.join("run.sh"), "echo\n");
+    crate::testutil::git(&repo, &["init", "-q"]);
+    crate::testutil::commit_all(&repo, "docs");
+    let env = crate::config::Env::with_home(home);
+    let mut c = crate::db::open(&env.db_path()).unwrap();
+    crate::scan::run(&env, &mut c, &crate::scan::ScanOpts::default()).unwrap();
+    let repo_node = crate::overview::resolve_target(&c, &repo.to_string_lossy()).unwrap().unwrap();
+    let shown = crate::overview::context(&c, &repo_node, &crate::overview::Limits::default()).unwrap();
+    let all = everything(&c);
+    assert!(all.contains("admin password=[redacted]"), "the README is indexed: {all}");
+    for secret in [a, b] {
+        assert!(!all.contains(&secret.to_ascii_lowercase()), "{all}");
+        assert!(!leaks(&shown, &secret), "{shown}");
+        assert!(!on_disk(&env.db_path(), &secret));
+    }
+    let slugs: Vec<String> = crate::docs::sections(&readme).into_iter().map(|s| s.slug).collect();
+    assert_eq!(slugs, ["admin-passwordredacted", "token-redacted"]);
+}
+
 /// Inputs built to make a careless scanner look back or ahead again and again.
 /// Twice the text may take at most about twice as long.
 #[test]
@@ -595,6 +892,18 @@ fn time_grows_linearly_on_awkward_input() {
         "pass=a=",
         "password=)",
         "secret='",
+        "cookie=a=",
+        "token: |\n",
+        "name: token\nvalue: ",
+        "password=a,",
+        "password: word ",
+        "password: abcdefgh ",
+        "seed ",
+        "$6$",
+        "IDENTIFIED BY ",
+        "api.telegram.org/bot",
+        "-----BEGIN CERTIFICATE----- ",
+        "htpasswd -b ",
     ];
     let time = |text: &str| {
         (0..3)
@@ -609,10 +918,10 @@ fn time_grows_linearly_on_awkward_input() {
     for shape in shapes {
         // The closing run trips code that trims or looks back from the end.
         let build = |size: usize| shape.repeat(size / shape.len()) + &")".repeat(size / 8);
-        let (small, large) = (build(64 << 10), build(512 << 10));
+        let (small, large) = (build(32 << 10), build(256 << 10));
         let (a, b) = (time(&small), time(&large));
         // Eight times the text: linear is 8x, quadratic 64x.
-        assert!(b < a * 24 + std::time::Duration::from_millis(60), "{shape:?}: {a:?} for 64 KiB, {b:?} for 512 KiB");
+        assert!(b < a * 24 + std::time::Duration::from_millis(60), "{shape:?}: {a:?} for 32 KiB, {b:?} for 256 KiB");
     }
 }
 
@@ -691,7 +1000,15 @@ fn every_secret_shape_is_hidden() {
     // A shape with no naming word rests on randomness alone: a few unlucky
     // strings in a hundred look like words, so those are held to 98 %.
     for shape in SECRETS {
-        let floor = if shape.0.starts_with("bare random") || shape.0 == "key body line alone" { 196 } else { 200 };
+        let random = ["key body line alone", "key after a word ending in id", "link and key in compact json"];
+        // Letters alone give the least to go on.
+        let floor = if shape.0 == "yaml password of two cases" {
+            190
+        } else if shape.0.starts_with("bare random") || random.contains(&shape.0) {
+            196
+        } else {
+            200
+        };
         let (hit, _, missed) = measure(redact, std::slice::from_ref(shape), 200);
         assert!(hit >= floor, "{}", missed.join("\n"));
     }

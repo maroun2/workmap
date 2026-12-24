@@ -8,7 +8,7 @@
 //! (`parsed_cmd`: read/search/list_files) is kept as its own, weaker class
 //! (`parsed`), tied to the command's recorded exit status.
 
-use crate::util::{clip, parse_iso, read_line_bounded, redact, Line};
+use crate::util::{parse_iso, read_line_bounded, redact, Line};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -282,11 +282,11 @@ pub fn parse_claude(path: &Path) -> std::io::Result<Session> {
         sidechain |= v.get("isSidechain").and_then(|x| x.as_bool()) == Some(true);
         if ty == "summary" {
             if let Some(t) = s(&v, "summary") {
-                sess.title = Some(clip(&t, 120));
+                sess.title = Some(crate::util::redact_clip(&t, 120));
             }
         } else if ty.contains("title") {
             if let Some(t) = s(&v, "title").or_else(|| s(&v, "aiTitle")).or_else(|| s(&v, "customTitle")) {
-                sess.title = Some(clip(&t, 120));
+                sess.title = Some(crate::util::redact_clip(&t, 120));
             }
         }
         if ty != "user" && ty != "assistant" {
@@ -398,7 +398,7 @@ pub fn parse_claude(path: &Path) -> std::io::Result<Session> {
             link.evidence = ev;
             if sess.title.is_none() {
                 if let Some(d) = link.description.as_deref().filter(|d| !d.trim().is_empty()) {
-                    sess.title = Some(clip(&format!("subagent: {d}"), 120));
+                    sess.title = Some(crate::util::redact_clip(&format!("subagent: {d}"), 120));
                 }
             }
             sess.parent = Some(link);
@@ -846,7 +846,7 @@ pub fn parse_opencode_db(db: &Path, row: &OcSessionRow, max_parts: usize) -> rus
         provider: "opencode",
         native_id: row.id.clone(),
         cwd: Some(row.directory.clone()),
-        title: Some(clip(&row.title, 120)),
+        title: Some(crate::util::redact_clip(&row.title, 120)),
         started: row.created,
         updated: row.updated,
         source_path: format!("{}#session={}", db.display(), row.id),
@@ -922,7 +922,7 @@ pub fn parse_opencode_legacy(storage: &Path, info_path: &Path, max_parts: usize)
         provider: "opencode",
         native_id: id.clone(),
         cwd: Some(dir),
-        title: Some(clip(&title, 120)),
+        title: Some(crate::util::redact_clip(&title, 120)),
         started: created,
         updated,
         source_path: info_path.display().to_string(),
