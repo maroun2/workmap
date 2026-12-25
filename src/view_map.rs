@@ -172,7 +172,7 @@ pub fn intro_line(text: &str) -> Option<(i64, String)> {
         if in_fence || l.is_empty() || markup || only_links {
             continue;
         }
-        return Some(((i + 1) as i64, crate::util::redact(&clip(l, 220))));
+        return Some(((i + 1) as i64, crate::util::redact_clip(l, 220)));
     }
     None
 }

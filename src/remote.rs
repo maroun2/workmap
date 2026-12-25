@@ -230,7 +230,7 @@ pub fn sync(env: &Env, tx: &Connection, mode: Mode, stats: &mut Stats) -> rusqli
                     for r in &list {
                         tx.execute(
                             "INSERT OR REPLACE INTO remote_repos(provider,host,identity,namespace,name,url,description,visibility,archived,default_branch,updated_at,fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                            params![provider, host, r.identity, r.namespace, r.name, crate::git::strip_credentials(&r.url), crate::util::redact(&crate::util::clip(&r.description, 300)), r.visibility, r.archived, r.default_branch, r.updated_at, now],
+                            params![provider, host, r.identity, r.namespace, r.name, crate::git::strip_credentials(&r.url), crate::util::redact_clip(&r.description, 300), r.visibility, r.archived, r.default_branch, r.updated_at, now],
                         )?;
                     }
                     set_host(tx, provider, &host, "ok", Some(now), Some(list.len() as i64), "")?;

@@ -133,20 +133,33 @@ $ workmap ask --project inkwell ':conversation:Parser timeout' 'Which deadline d
 
 ## Quick start
 
+You need Git, Rust 1.80+ and a C compiler (SQLite is bundled). No Rust yet? See
+[rustup.rs](https://rustup.rs), or use [Nix](#nix--nixos).
+
 ```sh
-git clone https://github.com/maroun2/workmap && cd workmap
-cargo build --release                 # Rust 1.80+, a C compiler (SQLite is bundled)
-./target/release/workmap scan         # index $HOME; first run on a large home takes minutes
-./target/release/workmap overview
+cargo install --locked --git https://github.com/maroun2/workmap   # installs ~/.cargo/bin/workmap
+workmap scan        # index $HOME; the first run on a large home takes minutes
+workmap overview    # every project it found
+workmap context <project>   # one project: docs, files, commits, conversations
 ```
+
+A `warning: codex: source not found` (or `claude`, `opencode`) from `scan` only
+means there are no conversations of that agent on this machine.
 
 Projects outside `$HOME`, or under skipped directories such as `~/.config` or
 `tmp`: `workmap roots add /path/to/projects && workmap scan`.
 
-Try it without touching your own data: `examples/demo.sh target/release/workmap`
-(writes only under `/tmp/workmap-demo`).
+Try it on made-up data first, without indexing your own (writes only under
+`/tmp/workmap-demo`):
+
+```sh
+git clone https://github.com/maroun2/workmap && cd workmap
+cargo build --release && examples/demo.sh target/release/workmap
+```
 
 ### Nix / NixOS
+
+In a clone of this repository:
 
 ```sh
 nix-build -I nixpkgs=flake:nixpkgs      # result/bin/workmap; runs the test suite in the sandbox
@@ -553,9 +566,29 @@ directory.
 - The index lives in `~/.local/state/workmap/index.db` (`WORKMAP_STATE_DIR`).
   Delete the directory to remove everything.
 - It contains paths, metadata, doc excerpts and sections, commit subjects, and
-  the natural-language text of your agent conversations (bounded, with
-  secret-looking tokens such as `ghp_…`, `sk-…`, `glpat-…` and long random
-  strings redacted). Treat it like the transcripts themselves.
+  the natural-language text of your agent conversations (bounded). Treat it
+  like the transcripts themselves.
+- Secrets are replaced with `[redacted]` before text is stored or printed:
+  - tokens with a known prefix (`ghp_…`, `sk-…`, `AKIA…`, `xoxb-…`, JWTs and
+    others) and private key blocks;
+  - values named as secret: `password=…`, `API_KEY: …`, `"client_secret": …`,
+    `--token …`, `Authorization:` and `Cookie:` headers, `user:password@` in
+    URLs, password options of common commands (`curl`, `mysql`, `docker login`,
+    `zip`, `mongosh` and others), "the password is …", password hashes
+    (`$6$…`) and seed phrases of twelve words or more;
+  - without any name, most random-looking strings of 32 characters or more,
+    and most keys or recovery codes typed in groups (`XXXXX-XXXXX-XXXXX-…`).
+- Commit hashes, UUIDs, digests, Nix store paths, versions and file names stay
+  readable. **Not hidden: a secret with no name next to it that is short, only
+  hex digits or a UUID, or made of words, and anything written as a variable,
+  placeholder or code (`$VAR`, `<token>`, `self.token`).** Also not hidden: a
+  password in a table, CSV or SQL row or a file such as `.pgpass`, one named in
+  a language the rules do not know, or one split into pieces. This is a filter
+  for accidents, not a guarantee.
+- An index written by an earlier version is cleaned the first time it is opened:
+  stored text is redacted, the search indexes are merged and the database file
+  is rewritten, which needs free space of twice the index size. Backups and
+  file system snapshots keep what they had.
 - workmap only reads your repositories and transcript stores. Git runs with
   `GIT_OPTIONAL_LOCKS=0`, and the OpenCode and Codex databases are opened
   read-only.
@@ -613,9 +646,9 @@ Known limits:
   recency, commits by how many selected files they changed) and shows at most
   6 targets per connection type. Its size depends on the graph; it is bounded by
   the limits and `--budget`, not guaranteed smaller than `--detailed`.
-- Search is word-based (SQLite FTS5, `unicode61`, diacritics folded). It has
-  no stemming and no fuzzy matching, and does not search code: use `rg` or your
-  editor for that.
+- Search is word-based (SQLite FTS5, `unicode61`, diacritics folded). Its
+  stemming is English only (Porter), it has no fuzzy matching, and it does not
+  search code: use `rg` or your editor for that.
 - Remote snapshots cover one branch per repository and only docs,
   manifests and blob ids, not code.
 - `ask` enforcement is verified from each CLI's documented flags. OpenCode is
@@ -629,6 +662,18 @@ Known limits:
 - The scan skips dependency, cache and build directories (`node_modules`,
   `target`, `.cache`, `.config`, `.local`, `tmp`, … see `discover::SKIP_DIRS`)
   and follows symlinked directories only within two levels of a root.
+
+## Upgrading: stronger redaction (not yet released)
+
+Replace the binary. The first `workmap` command (or background scan) redacts
+the stored text once and rewrites the database file. That needs free space of
+twice the index size (the log beside the index and SQLite's temporary file) and
+takes minutes on a large index; other commands fail after 10 seconds meanwhile.
+If another process is reading the index, a later run finishes the job.
+Installed hooks only read and stay silent until then. The next `workmap scan`
+re-reads transcripts and checkouts.
+Commit hashes and session ids that earlier versions hid are readable again after
+that scan, except in text of transcripts that no longer exist.
 
 ## Upgrading to 0.5.0
 

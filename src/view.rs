@@ -499,7 +499,7 @@ fn on_disk(n: &Node) -> bool {
 /// Heading list `(line, level, text, slug)` read from the file (bounded), with GitHub duplicate suffixes.
 pub(crate) fn headings(path: &str) -> Vec<(usize, usize, String, String)> {
     let Ok(bytes) = crate::util::read_head(Path::new(path), 256 << 10) else { return vec![] };
-    crate::docs::sections(&String::from_utf8_lossy(&bytes)).into_iter().map(|s| (s.line, s.level, s.heading, s.slug)).collect()
+    crate::docs::sections(&String::from_utf8_lossy(&bytes)).into_iter().map(|s| (s.line, s.level, crate::util::redact(&s.heading), s.slug)).collect()
 }
 
 fn section_of_line(hs: &[(usize, usize, String, String)], line: usize) -> Option<&(usize, usize, String, String)> {
@@ -508,7 +508,7 @@ fn section_of_line(hs: &[(usize, usize, String, String)], line: usize) -> Option
 
 pub(crate) fn line_text(path: &str, line: usize, max: usize) -> Option<String> {
     let bytes = crate::util::read_head(Path::new(path), 256 << 10).ok()?;
-    String::from_utf8_lossy(&bytes).lines().nth(line.checked_sub(1)?).map(|l| crate::util::redact(&clip(l.trim(), max)))
+    String::from_utf8_lossy(&bytes).lines().nth(line.checked_sub(1)?).map(|l| crate::util::redact_clip(l.trim(), max))
 }
 
 #[derive(Default)]
@@ -1118,7 +1118,8 @@ pub fn file_view(v: &View, p: &Project, relp: &str, section: Option<&str>, lim: 
         let (start, level, title, _) = hs[i].clone();
         let end = hs[i + 1..].iter().find(|h| h.1 <= level).map(|h| h.0 - 1).unwrap_or(usize::MAX);
         let bytes = crate::util::read_head(Path::new(&path), 256 << 10).map_err(|e| format!("{path}: {e}"))?;
-        let text = String::from_utf8_lossy(&bytes);
+        // Redacted as a whole so multi-line keys go too; line numbers stay.
+        let text = crate::util::redact(&String::from_utf8_lossy(&bytes));
         let _ = writeln!(o, "# {} — \"{title}\", lines {start}-{} of {path}{state}", fref(p, co, &format!("{relp}#{sl}")), if end == usize::MAX { "end".into() } else { end.to_string() });
         o.push_str(&header(v, p, false));
         let mut bytes_out = 0usize;
@@ -1131,7 +1132,6 @@ pub fn file_view(v: &View, p: &Project, relp: &str, section: Option<&str>, lim: 
                 let _ = writeln!(o, "… section continues to line {}; open {path}", if end == usize::MAX { "end".into() } else { end.to_string() });
                 break;
             }
-            let l = crate::util::redact(l);
             bytes_out += l.len();
             let _ = writeln!(o, "{ln:>4} | {l}");
         }

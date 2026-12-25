@@ -386,7 +386,7 @@ fn take(env: &Env, tx: &Connection, s: &Settings, r: &Remote, branch: &str) -> R
     let db_err = |e: rusqlite::Error| format!("index write failed: {e}");
     let hp: Vec<&str> = head.trim().splitn(3, '\x1f').collect();
     if hp.len() == 3 {
-        let text = format!("{} {}", redact(&clip(hp[2], 300)), hp[1]);
+        let text = format!("{} {}", crate::util::redact_clip(hp[2], 300), hp[1]);
         db::add_passage(
             tx,
             &db::Passage {
@@ -442,7 +442,7 @@ fn take(env: &Env, tx: &Connection, s: &Settings, r: &Remote, branch: &str) -> R
                         resolved: "",
                         source_path: &vpath(&d.3),
                         line: line as i64,
-                        note: &crate::git::scrub_urls(&redact(&clip(lt.trim(), 160))),
+                        note: &crate::git::scrub_urls(&crate::util::redact_clip(lt.trim(), 160)),
                     },
                 )
                 .map_err(db_err)?;
@@ -466,7 +466,7 @@ fn take(env: &Env, tx: &Connection, s: &Settings, r: &Remote, branch: &str) -> R
         manifests += 1;
         // Cached (bounded, redacted) so `remote:<id>:<path>` expands after the clone is gone.
         // One passage per chunk, no section parsing (`#` starts a comment in TOML).
-        for (k, chunk) in line_chunks(&crate::git::scrub_urls(&text), 1500, 3).into_iter().enumerate() {
+        for (k, chunk) in line_chunks(&redact(&crate::git::scrub_urls(&text)), 1500, 3).into_iter().enumerate() {
             db::add_passage(
                 tx,
                 &db::Passage {
@@ -483,7 +483,7 @@ fn take(env: &Env, tx: &Connection, s: &Settings, r: &Remote, branch: &str) -> R
                     ts: None,
                     title: &e.3,
                     heading: "",
-                    text: &redact(&chunk),
+                    text: &chunk,
                     origin: &o,
                 },
             )
@@ -505,7 +505,7 @@ fn take(env: &Env, tx: &Connection, s: &Settings, r: &Remote, branch: &str) -> R
                     resolved: "",
                     source_path: &vpath(&e.3),
                     line: line as i64,
-                    note: &crate::git::scrub_urls(&redact(&clip(lt.trim(), 160))),
+                    note: &crate::git::scrub_urls(&crate::util::redact_clip(lt.trim(), 160)),
                 },
             )
             .map_err(db_err)?;

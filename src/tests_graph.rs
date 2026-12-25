@@ -223,15 +223,18 @@ fn task_budget_drops_whole_items_and_says_how_to_get_them() {
     let (c, _) = scan_once(&env);
     let h = view::resolve_project(&c, &fx.api.to_string_lossy()).unwrap().handle;
     let files = ["ledger/webhooks.py".to_string()];
-    let full = task_out(&c, &h, "charged twice", &files, 100_000);
+    // The index age ("3m ago") moves while a slow machine works through the loop.
+    let ageless = |s: String| s.lines().map(|l| if l.starts_with("Index: last scan ") { "Index: last scan" } else { l }).map(|l| format!("{l}\n")).collect::<String>();
+    let task = |budget| ageless(task_out(&c, &h, "charged twice", &files, budget));
+    let full = task(100_000);
     assert!(!full.contains("… omitted"), "{full}");
     assert!(full.contains(&format!("{h}@fix/webhook-retry:conversation:Double charge")) && full.contains("## ledger/webhooks.py: same path in other checkouts"), "{full}");
     let full_lines: std::collections::HashSet<&str> = full.lines().collect();
     let mut saw_omission = false;
     for budget in (800..full.len() + 400).step_by(211) {
-        let out = task_out(&c, &h, "charged twice", &files, budget);
+        let out = task(budget);
         assert!(out.ends_with('\n'), "{out}");
-        assert_eq!(out, task_out(&c, &h, "charged twice", &files, budget), "deterministic at {budget}");
+        assert_eq!(out, task(budget), "deterministic at {budget}");
         let mut footer = None;
         for l in out.lines() {
             if l.starts_with("… omitted") {
@@ -241,14 +244,14 @@ fn task_budget_drops_whole_items_and_says_how_to_get_them() {
             }
         }
         assert_refs_roundtrip(&c, &h, &out);
-        if out.len() > budget {
+        if task_out(&c, &h, "charged twice", &files, budget).len() > budget {
             assert!(budget < 1400, "only a header longer than a tiny budget may overflow ({budget}, {}):\n{out}", out.len());
         }
         if let Some(f) = footer {
             saw_omission = true;
             assert_eq!(out.lines().last(), Some(f), "omission note is the final line");
             let n: usize = f.split("rerun with --budget ").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
-            let again = task_out(&c, &h, "charged twice", &files, n);
+            let again = task(n);
             assert!(!again.contains("… omitted"), "suggested budget {n} shows everything:\n{again}");
         }
     }

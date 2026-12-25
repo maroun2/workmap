@@ -43,6 +43,15 @@ fn scanned() -> (Ledger, Env, Connection) {
 }
 
 #[test]
+fn hooks_say_nothing_from_an_index_that_was_not_cleaned() {
+    let (fx, env, c) = scanned();
+    let ev = event("SessionStart", "s-old", &fx.api_fix, json!({"source": "startup"}));
+    assert!(!hook::respond(&env, Some("SessionStart"), "claude", &ev, &ctx(1500)).is_empty());
+    c.execute_batch("PRAGMA user_version=7;").unwrap();
+    assert_eq!(hook::respond(&env, Some("SessionStart"), "claude", &ev, &ctx(1500)), "");
+}
+
+#[test]
 fn session_start_in_an_indexed_checkout_lists_expandable_conversations_within_budget() {
     let (fx, env, c) = scanned();
     for cwd in [fx.api_fix.clone(), fx.api_fix.join("ledger")] {

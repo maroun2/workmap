@@ -178,7 +178,10 @@ fn open_index(env: &Env) -> Option<Connection> {
     }
     let c = Connection::open_with_flags(&p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
     let _ = c.busy_timeout(std::time::Duration::from_millis(250));
-    Some(c)
+    // Hooks never migrate, and an index from before today's redaction rules
+    // may hold text they would hide: say nothing until a scan has cleaned it.
+    let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
+    (v >= crate::db::REDACTION_VERSION).then_some(c)
 }
 
 /// One event, from raw stdin bytes. `Ok` with empty stdout means "nothing to add".
