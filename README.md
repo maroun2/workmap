@@ -577,7 +577,7 @@ directory.
     `zip`, `mongosh` and others), "the password is …", password hashes
     (`$6$…`) and seed phrases of twelve words or more;
   - without any name, most random-looking strings of 32 characters or more,
-    and keys or recovery codes typed in groups (`XXXXX-XXXXX-XXXXX-…`).
+    and most keys or recovery codes typed in groups (`XXXXX-XXXXX-XXXXX-…`).
 - Commit hashes, UUIDs, digests, Nix store paths, versions and file names stay
   readable. **Not hidden: a secret with no name next to it that is short, only
   hex digits or a UUID, or made of words, and anything written as a variable,
