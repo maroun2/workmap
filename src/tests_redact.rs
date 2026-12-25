@@ -235,6 +235,36 @@ const SECRETS: &[(&str, &str)] = &[
     ("hex under a naming line", "your API key:\n{hex:32}"),
     ("hex after a shared secret", "the shared secret:\n{hex:64}"),
     ("hex after a revoked key", "I revoked the old api key, new one:\n{hex:32}"),
+    // Keys, recovery codes and licences typed in groups.
+    ("recovery code in groups", "recovery code {cap:5}-{cap:5}-{cap:5}-{cap:5}-{cap:5}-{cap:5}"),
+    ("unnamed groups after a short lead", "use A3-{cap:6}-{cap:6}-{cap:5}-{cap:5}-{cap:5}-{cap:5} to sign in"),
+    ("unnamed lower case groups", "save {low:5}-{low:5}-{low:5}-{low:5}-{low:5}-{low:5} now"),
+    ("unnamed mixed case groups", "it was {b62:6}_{b62:6}_{b62:6}_{b62:6}_{b62:6} then"),
+    ("short licence", "license key: {cap:4}-{cap:4}-{cap:4}"),
+    ("activation code on the next line", "Activation code:\n{cap:5}-{cap:5}-{cap:5}"),
+    // Passwords that look like code or a variable.
+    ("password with a dot", "password={word:6}.Pass{num:4}"),
+    ("password like a member", "password=data.Winter{num:4}"),
+    ("connection string camel password", "Server=db;User Id=sa;Password=my{alpha:6}SecretPass;"),
+    ("dollar and a word", "password=$Q{word:7}"),
+    ("dollar in single quotes", "DB_PASSWORD='${word:7}{num:4}'"),
+    ("literal shell default", "password=${X-{human:10}}"),
+    // A literal behind code.
+    ("javascript default", "password: process.env.SMTP_PASS ?? '{human:10}',"),
+    ("python default", "PASSWORD = os.getenv(\"PW\") or \"{human:10}\""),
+    ("rust some", "password: Some(\"{human:10}\"), port: 5432"),
+    // More password words and tools.
+    ("dutch password", "wachtwoord: {human:10}"),
+    ("portuguese password", "senha: {human:10}"),
+    ("french password", "mot de passe : {human:10}"),
+    ("slovak password", "Heslo na wifi: {human:10}"),
+    ("zip password", "zip -P {human:10} -r backup.zip ./data"),
+    ("sqlcmd password", "sqlcmd -S db -U sa -P {human:10} -Q \"select 1\""),
+    ("mongosh password", "mongosh -u admin -p {human:10} --authenticationDatabase admin"),
+    ("keychain password", "security add-generic-password -a bot -s deploy -w {human:10}"),
+    ("samba password", "smbclient //nas/share -U 'backup%{human:10}'"),
+    ("powershell secure string", "$sec = ConvertTo-SecureString \"{human:10}\" -AsPlainText -Force"),
+    ("wifi psk", "    psk=\"{human:10}\""),
     ("shadow line", "root:$6${b62:16}${b62:86}:19000:0:99999:7:::"),
     ("curl long user", "curl --user=admin:{upw:12} https://example.com"),
     ("curl attached user", "curl -uadmin:{upw:12} https://example.com"),
@@ -535,6 +565,43 @@ const ORDINARY: &[&str] = &[
     "  token: CsrfToken",
     "  password: TextField",
     "secret of the previous commit {hex:40}",
+    // Groups that are no key.
+    "ECDHE-ECDSA-CHACHA20-POLY1305",
+    "py38-py39-py310-py311",
+    "sha1-sha256-sha384-sha512",
+    "int8_int16_int32_int64_uint8_uint16",
+    "STM32-F103-C8T6",
+    "group 7f3c-9a12-4b8e-4d21-0c5d-77aa-91ff done",
+    "2026-12-24-1730",
+    "+420-777-123-456",
+    "build-2024q3-v2final-node",
+    "backup of node-sda1-data-2024",
+    "license: BSD-3-Clause",
+    "recovery-2024-12-01",
+    "product key: see the sticker",
+    // Variables and code that stay readable.
+    "password=$DB_PASS",
+    "password=$dbPass",
+    "password=$db_password",
+    "$c = New-Object Net.NetworkCredential -ArgumentList $u; password=$Password",
+    "token=$Token",
+    "api_token=$ApiKey",
+    "this.password=newPassword;",
+    "this.password=config.dbPassword",
+    "scp -P 2222 -p build.tar.gz u@host:/tmp/",
+    "mongosh -p --authenticationDatabase admin",
+    "smbclient -U guest //nas/public -N",
+    "const token = req.headers.token || \"\";",
+    "const tokenType = t.tokenType || \"Bearer\"",
+    "password = os.getenv(\"PW\") or \"\"",
+    // Damaged by bd4bbfc.
+    "- name: TOKEN_ISSUER\n  value: https://auth.example.org/realms/main",
+    "token contract 0x{hex:40}",
+    "secret scanning fixed in {hex:40}",
+    "export const AUTH_TOKEN_KEY = 'auth_token';",
+    "\"forgotPassword\": \"Forgot your password?\",",
+    "signature=sha256",
+    "sig=sha256&v=2",
 ];
 
 fn measure(redact: fn(&str) -> String, shapes: &[(&str, &str)], rounds: usize) -> (usize, usize, Vec<String>) {
@@ -663,10 +730,15 @@ fn nothing_hidden_by_the_old_rules_under_a_name_shows() {
         "{n}='{v}'",
         "{n}={v}\n",
         "if {n}==\"{v}\": pass",
+        "Server=db;User Id=sa;{n}={v};",
     ];
     let mut values: Vec<String> = [
         // Words people type as passwords, and shapes that look like something else.
         "Welcome123",
+        "Summer.Pass2024",
+        "data.Winter2025",
+        "mySecretPass",
+        "$Money",
         "Liverpool7",
         "Sunshine1",
         "Tr0ubadour",
@@ -704,7 +776,7 @@ fn nothing_hidden_by_the_old_rules_under_a_name_shows() {
         for n in names {
             for f in frames {
                 // A call with a variable for an argument: code, not a literal.
-                if f.starts_with("f(") && v == "my_secret_pass" {
+                if f.starts_with("f(") && (v == "my_secret_pass" || v == "mySecretPass") {
                     continue;
                 }
                 let text = f.replace("{n}", n).replace("{v}", v);
@@ -732,6 +804,8 @@ fn nothing_hidden_by_the_old_rules_under_a_name_shows() {
         "secret=os.environ[\"X\"]",
         "connect(password=db_password)",
         "f(password=my_secret_pass)",
+        "this.password=newPassword;",
+        "password=$Password",
         "input_token=1500000000",
         "password=./secrets/db",
         "password=%s",
@@ -912,6 +986,9 @@ fn time_grows_linearly_on_awkward_input() {
         "api.telegram.org/bot",
         "-----BEGIN CERTIFICATE----- ",
         "htpasswd -b ",
+        "AB12C-",
+        "recovery AB12-CD34-EF56 ",
+        "password || \"",
     ];
     let time = |text: &str| {
         (0..3)
@@ -1010,7 +1087,11 @@ fn every_secret_shape_is_hidden() {
     for shape in SECRETS {
         let random = ["key body line alone", "key after a word ending in id", "link and key in compact json"];
         // Letters alone give the least to go on.
-        let floor = if shape.0 == "yaml password of two cases" {
+        // Random groups now and then hold no digit, or read like words.
+        let groups = ["recovery code", "short licence", "activation code"].iter().any(|w| shape.0.starts_with(w));
+        let floor = if shape.0.starts_with("unnamed") {
+            180
+        } else if groups || shape.0 == "yaml password of two cases" {
             190
         } else if shape.0.starts_with("bare random") || random.contains(&shape.0) {
             196

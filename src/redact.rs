@@ -209,7 +209,8 @@ enum How {
 }
 
 /// Words after the secret word that make the name describe something else.
-const NOT_A_VALUE: [&str; 39] = [
+const NOT_A_VALUE: [&str; 40] = [
+    "issuer",
     "count",
     "path",
     "file",
@@ -273,7 +274,7 @@ fn words(name: &str) -> Vec<String> {
 }
 
 /// A name can only be a secret one when it holds one of these.
-const NAME_WORDS: [&str; 12] = ["auth", "bearer", "cookie", "credential", "heslo", "kennwort", "key", "pass", "pwd", "secret", "sig", "token"];
+const NAME_WORDS: [&str; 15] = ["auth", "bearer", "cookie", "credential", "heslo", "kennwort", "key", "pass", "psk", "pwd", "secret", "senha", "sig", "token", "wachtwoord"];
 static NAME_STARTS: Starts = Starts::new(&NAME_WORDS);
 
 fn has_name_word(rest: &[u8]) -> bool {
@@ -286,7 +287,10 @@ fn classify(name: &str, previous: &str) -> Option<Name> {
     let mut found = None;
     for (i, x) in w.iter().enumerate() {
         let x = x.as_str();
-        let kind = if matches!(x, "password" | "passwd" | "pwd" | "pass" | "passphrase" | "heslo" | "passwort" | "kennwort") || x.ends_with("password") || x.ends_with("passwd") {
+        let kind = if matches!(x, "password" | "passwd" | "pwd" | "pass" | "passphrase" | "heslo" | "passwort" | "kennwort" | "wachtwoord" | "senha" | "psk")
+            || x.ends_with("password")
+            || x.ends_with("passwd")
+        {
             Some(Name::Password)
         } else if x == "authorization" {
             Some(Name::Header)
@@ -312,6 +316,10 @@ fn classify(name: &str, previous: &str) -> Option<Name> {
         return Some(Name::Key);
     }
     let (i, kind) = found?;
+    // `AUTH_TOKEN_KEY` names where a token is kept: only a random value counts.
+    if i + 1 < w.len() && w.last().is_some_and(|x| x == "key") {
+        return Some(Name::Key);
+    }
     w[i + 1..].iter().all(|x| !NOT_A_VALUE.contains(&x.as_str())).then_some(kind)
 }
 
@@ -392,6 +400,8 @@ fn is_option(v: &str) -> bool {
 fn is_placeholder(v: &str) -> bool {
     let l = head(v).to_ascii_lowercase();
     matches!(l.as_str(), "none" | "null" | "nil" | "true" | "false" | "changeme" | "required" | "optional" | "example" | "password" | "passwd" | "secret" | "token" | "string" | "value" | "undefined" | "hidden" | "todo")
+        // Algorithm names, as in `signature=sha256`.
+        || matches!(l.as_str(), "sha1" | "sha256" | "sha384" | "sha512" | "md5" | "hmac-sha256" | "hs256" | "rs256" | "es256" | "ed25519" | "bcrypt" | "scrypt" | "argon2" | "argon2id" | "pbkdf2")
         || l.starts_with('<')
         || l.starts_with('[')
         || l.contains("xxxxx")
@@ -483,18 +493,59 @@ fn is_call(v: &str) -> bool {
 /// `john.smith` is not one.
 fn is_member(v: &str) -> bool {
     const HOLDERS: [&str; 16] = ["self", "this", "config", "cfg", "settings", "env", "args", "opts", "options", "request", "req", "params", "data", "process", "secrets", "ctx"];
-    if !is_member_chain(v) {
+    // `Summer.Pass2024` is a password: members have no digits.
+    if !is_member_chain(v) || v.bytes().any(|c| c.is_ascii_digit()) {
         return false;
     }
     let l = v.to_ascii_lowercase();
-    l.split('.').next().is_some_and(|x| HOLDERS.contains(&x)) || ["pass", "token", "secret", "key", "_"].iter().any(|w| l.contains(w))
+    l.split('.').next().is_some_and(|x| HOLDERS.contains(&x)) || l.rsplit('.').next().is_some_and(|x| ["pass", "token", "secret", "key", "_"].iter().any(|w| x.contains(w)))
+}
+
+/// `$Money` or, in single quotes where nothing expands, `$unshine2026x`: a
+/// password that starts with `$`, not a variable. Variables are written in
+/// capitals or `camelCase`, or are named like a secret.
+fn is_dollar_password(v: &str, single_quoted: bool) -> bool {
+    let Some(t) = v.strip_prefix('$') else { return false };
+    let l = head(t).to_ascii_lowercase();
+    t.len() >= 4
+        && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && t.bytes().any(|c| c.is_ascii_lowercase())
+        && !["pass", "pwd", "token", "secret", "key", "cred", "auth"].iter().any(|w| l.contains(w))
+        && !matches!(l.as_str(), "true" | "false" | "null")
+        && (single_quoted || (t.starts_with(|c: char| c.is_ascii_uppercase()) && !t.contains('_')))
+}
+
+/// `${DB_PASS:-hunter2}`: the text a shell uses when the variable is unset.
+fn has_literal_default(v: &str) -> bool {
+    let Some(inner) = v.strip_prefix("${") else { return false };
+    let name = inner.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count();
+    let rest = &inner[name..];
+    let Some(d) = rest.strip_prefix(":-").or_else(|| rest.strip_prefix('-')).or_else(|| rest.strip_prefix(":=")) else { return false };
+    let d = d.trim_end_matches('}');
+    d.len() >= 4 && !d.starts_with('$') && d.bytes().any(|c| c.is_ascii_digit()) && !is_path(d)
+}
+
+/// `?? 'x'`, `|| "x"`, `or "x"` further along the line of a secret name.
+fn literal_default(s: &str, from: usize, name: Name, cuts: &mut Cuts) {
+    let line = s[from..floor(s, from + 120)].split('\n').next().unwrap_or("");
+    for op in ["??", "||", " or "] {
+        let Some(p) = line.find(op) else { continue };
+        let after = line[p + op.len()..].trim_start();
+        let Some(q @ ('"' | '\'')) = after.chars().next() else { continue };
+        let Some(n) = after[1..].find(q) else { continue };
+        let value = &after[1..1 + n];
+        if !value.contains(' ') && value.bytes().any(|c| c.is_ascii_digit()) && hides(value, name, How::Quoted) {
+            let a = from + (value.as_ptr() as usize - line.as_ptr() as usize);
+            cuts.push((a, a + n));
+        }
+    }
 }
 
 /// The variable in `f(password=db_password, …)`: named like a secret, no digit,
 /// and code goes on right after it.
 fn is_reference(v: &str, next: Option<&u8>) -> bool {
     let l = v.to_ascii_lowercase();
-    matches!(next, Some(b',' | b')' | b';' | b'.'))
+    matches!(next, Some(b',' | b')'))
         && v.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_')
         && (v.contains('_') || (v.starts_with(|c: char| c.is_ascii_lowercase()) && v.bytes().any(|c| c.is_ascii_uppercase())))
         && ["pass", "pwd", "token", "secret", "key"].iter().any(|w| l.contains(w))
@@ -553,7 +604,8 @@ fn hides(v: &str, name: Name, how: How) -> bool {
     match how {
         How::Env => !h.starts_with(['{', '(']),
         How::Flag => !is_option(h) && !h.starts_with(['{', '(']),
-        How::Quoted => !h.contains(' ') || (name == Name::Password && v.len() <= 64 && !h.starts_with(' ')),
+        // `"Forgot your password?"` is text on a screen, not a password.
+        How::Quoted => !h.contains(' ') || (name == Name::Password && v.len() <= 64 && !h.starts_with(' ') && !h.ends_with(['?', '.']) && !h.to_ascii_lowercase().contains("password")),
         How::Bare => {
             // `ourSecret: Uint8Array` declares a type.
             let typed = ["Uint", "Int", "Float", "BigInt", "BigUint"].iter().any(|t| h.starts_with(t)) && h.ends_with("Array");
@@ -618,7 +670,8 @@ fn after_name(s: &str, a: usize, end: usize, name: Name, ends: &mut Ends, cuts: 
         if rest[0] == b'=' && j == end && ["password", "token", "secret"].iter().any(|w| lower.ends_with(w)) {
             let v = value_at(s, j + 2, ends);
             let value = head(&s[v.start..v.end]);
-            if (v.quoted || value.bytes().any(|c| c.is_ascii_digit())) && !value.starts_with(' ') && hides_joined(value, b.get(v.end)) {
+            let literal = is_dollar_password(value, v.quoted && b[v.start - 1] == b'\'');
+            if (v.quoted || value.bytes().any(|c| c.is_ascii_digit())) && !value.starts_with(' ') && (literal || hides_joined(value, b.get(v.end))) {
                 cuts.push((v.start, v.end));
             }
         }
@@ -628,6 +681,9 @@ fn after_name(s: &str, a: usize, end: usize, name: Name, ends: &mut Ends, cuts: 
     } else {
         0
     };
+    if matches!(name, Name::Password | Name::Token) {
+        literal_default(s, end, name, cuts);
+    }
     if sep == 0 {
         if matches!(name, Name::Password | Name::Token) {
             value_line(s, a, i, cuts);
@@ -652,6 +708,9 @@ fn after_name(s: &str, a: usize, end: usize, name: Name, ends: &mut Ends, cuts: 
                 let near = s[w..floor(s, w + 40)].split('\n').next().unwrap_or("");
                 if let Some(p) = [" is ", " je "].iter().find_map(|x| near.find(x)) {
                     k = w + p + 4;
+                } else if let Some(p) = near.find(':').filter(|_| text.eq_ignore_ascii_case("heslo")) {
+                    // `Heslo na wifi: X`.
+                    k = skip_blank(b, w + p + 1);
                 }
             }
         }
@@ -684,6 +743,13 @@ fn after_name(s: &str, a: usize, end: usize, name: Name, ends: &mut Ends, cuts: 
     }
     if matches!(name, Name::Password | Name::Token) && block_value(s, a, k, cuts) {
         return;
+    }
+    // `Some("x")` and its relatives around a literal.
+    if !v.quoted
+        && matches!(b.get(v.end), Some(b'"'))
+        && ["Some(", "String::from(", "SecretString::from(", "SecretString::new(", "Secret::new(", "SecretStr(", "SecretString("].contains(&&s[v.start..v.end])
+    {
+        v = value_at(s, v.end, ends);
     }
     // A quoted value continued over lines with a backslash.
     if v.quoted && b.get(v.end) == Some(&b'\n') && b[v.end - 1] == b'\\' {
@@ -721,17 +787,21 @@ fn after_name(s: &str, a: usize, end: usize, name: Name, ends: &mut Ends, cuts: 
     // `1st pass: 4096 rows`, `PWD=/Volumes/Data`.
     let other = (text == "pass" && b[j] == b':' && number) || (matches!(text, "PWD" | "OLDPWD") && value.starts_with('/')) || (name == Name::Token && is_counter(text, value));
     let lone = matches!(name, Name::Password | Name::Token) && how == How::Bare && is_lone_value(s, a, end, name, &v);
+    // A `;` ends a statement after `this.password=…`, not in a connection string.
+    let statement = b.get(cut) == Some(&b';') && text.contains('.') && !(a > 0 && b[a - 1] == b';');
+    let next = if statement { Some(&b')') } else { b.get(cut) };
     let hidden = !other
         && (lone
-            || (joined && long_word && hides_joined(value, b.get(cut)))
+            || (joined && long_word && hides_joined(value, next))
             || (joined_quoted && long_word && !added(value) && hides_joined(value, None))
             || match name {
                 Name::Header => value.len() >= 8 && !is_variable(value) && !is_placeholder(value) && (value.len() >= 16 || value.bytes().any(|c| c.is_ascii_digit())),
                 _ => hides(value, name, how),
             });
     // `token=self.token` must not be hidden by the looser rules either.
-    let code = joined && (is_member(value) || is_call(value) || is_reference(value, b.get(cut)));
-    if hidden && !code {
+    let code = joined && (is_member(value) || is_call(value) || is_reference(value, next));
+    let literal = matches!(name, Name::Password | Name::Token) && (is_dollar_password(value, v.quoted && b[v.start - 1] == b'\'') || has_literal_default(value));
+    if literal || (hidden && !code) {
         cuts.push((v.start, v.end));
     }
 }
@@ -857,7 +927,7 @@ fn value_line(s: &str, name_at: usize, name_end: usize, cuts: &mut Cuts) {
     }
     let n = b[a..].iter().take(LOOK).take_while(|&&c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'}')).count();
     let value = &s[a..floor(s, a + n)];
-    if value.len() >= 4 && !is_variable(value) && !is_placeholder(value) && !is_path(value) {
+    if value.len() >= 4 && !is_variable(value) && !is_placeholder(value) && !is_path(value) && !value.contains("://") {
         cuts.push((a, a + value.len()));
     }
 }
@@ -871,6 +941,7 @@ fn rare_words(s: &str, cuts: &mut Cuts) {
             (b's', b'e') => &["seed"],
             (b'm', b'n') => &["mnemonic"],
             (b'r', b'e') => &["recovery phrase"],
+            (b'm', b'o') => &["mot de passe"],
             (b'c', b'o') => &["contraseña", "Contraseña"],
             (b'h', b'a') => &["hasło", "Hasło"],
             // The first byte of a Cyrillic letter, with bit 5 set.
@@ -879,7 +950,7 @@ fn rare_words(s: &str, cuts: &mut Cuts) {
         };
         let found = word.iter().find(|w| b[i..].get(..w.len()).is_some_and(|x| x.eq_ignore_ascii_case(w.as_bytes())));
         match found {
-            Some(&w) if w.is_ascii() => seed_phrase(s, i + w.len(), cuts),
+            Some(&w) if w.is_ascii() && w != "mot de passe" => seed_phrase(s, i + w.len(), cuts),
             Some(&w) => other_password(s, i + w.len(), &mut ends, cuts),
             None => {}
         }
@@ -1023,7 +1094,25 @@ fn url_secrets(s: &str, cuts: &mut Cuts) {
 
 // ------------------------------------------------------------------ command lines
 
-const COMMANDS: [&str; 11] = ["sshpass", "mysql", "mariadb", "machine", "login", "curl", "wget", "sudo -S", "redis-cli", "htpasswd", "IDENTIFIED BY"];
+const COMMANDS: [&str; 17] = [
+    "sshpass",
+    "mysql",
+    "mariadb",
+    "machine",
+    "login",
+    "curl",
+    "wget",
+    "sudo -S",
+    "redis-cli",
+    "htpasswd",
+    "IDENTIFIED BY",
+    "zip",
+    "sqlcmd",
+    "mongo",
+    "security add-",
+    "smbclient",
+    "ConvertTo-SecureString",
+];
 static COMMAND_STARTS: Starts = Starts::new(&COMMANDS);
 
 /// Password options whose meaning depends on the command on the same line.
@@ -1052,6 +1141,11 @@ fn command_line(s: &str, at: usize, line: &str, cuts: &mut Cuts) {
     let netrc = has(&["machine"]) && has(&["login"]);
     let sudo = line.contains("sudo -S");
     let redis = has(&["redis-cli"]);
+    let zip = has(&["zip", "unzip"]);
+    let sqlcmd = has(&["sqlcmd"]);
+    let mongo = has(&["mongosh", "mongo", "mongodump", "mongorestore"]);
+    let keychain = line.contains("security add-generic-password") || line.contains("security add-internet-password");
+    let samba = has(&["smbclient"]);
     // `bare`: the word could just as well be the next option.
     let mut hide = |a: usize, w: &str, bare: bool| {
         let lead = w.len() - w.trim_start_matches(['"', '\'']).len();
@@ -1076,6 +1170,17 @@ fn command_line(s: &str, at: usize, line: &str, cuts: &mut Cuts) {
             "password" if netrc => next.into_iter().for_each(|(a, w)| hide(a, w, false)),
             "-p" if sshpass || registry => next.into_iter().for_each(|(a, w)| hide(a, w, true)),
             "-a" if redis => next.into_iter().for_each(|(a, w)| hide(a, w, false)),
+            "-P" if zip || sqlcmd => next.into_iter().for_each(|(a, w)| hide(a, w, true)),
+            "-p" if mongo => next.into_iter().for_each(|(a, w)| hide(a, w, true)),
+            "-w" if keychain => next.into_iter().for_each(|(a, w)| hide(a, w, true)),
+            "-U" if samba => {
+                if let Some((a, w)) = next {
+                    if let Some((user, pass)) = w.split_once('%') {
+                        hide(a + user.len() + 1, pass, false);
+                    }
+                }
+            }
+            "ConvertTo-SecureString" => next.into_iter().filter(|x| x.1.starts_with(['\'', '"'])).for_each(|(a, w)| hide(a, w, false)),
             "BY" if n > 0 && words[n - 1].1 == "IDENTIFIED" => next.into_iter().filter(|x| x.1.starts_with(['\'', '"'])).for_each(|(a, w)| hide(a, w, false)),
             "-u" | "--user" if http => {
                 if let Some((a, w)) = next {
@@ -1264,7 +1369,8 @@ fn random_tokens(s: &str, public: &[(usize, usize)], cuts: &mut Cuts) {
         while e < b.len() && e < i + 2 && b[e] == b'=' {
             e += 1;
         }
-        if e - a < 16 {
+        // Three groups of four make the shortest grouped key.
+        if e - a < 14 {
             continue;
         }
         if a >= word_end {
@@ -1278,13 +1384,67 @@ fn random_tokens(s: &str, public: &[(usize, usize)], cuts: &mut Cuts) {
         let certificate = public.get(block).is_some_and(|p| a >= p.0);
         // Pictures written as text, and mangled Rust names.
         let data = s[..a].ends_with("base64,") || ["iVBORw0KGgo", "R0lGOD", "UklGR", "/9j/", "_ZN"].iter().any(|p| s[a..i].starts_with(p));
-        if !url && !certificate && !data && is_random(s, a, &s[a..i]) {
+        if !certificate && !data && (is_group_key(s, a, &s[a..i], url) || (!url && e - a >= 16 && is_random(s, a, &s[a..i]))) {
             cuts.push((a, e));
         }
     }
 }
 
+/// `AB12C-DE34F-GH56I`: a key, recovery code or licence typed in groups of 4 to
+/// 8, perhaps after a short first one. Words nearby that say so make it certain.
+fn is_group_key(s: &str, a: usize, t: &str, url: bool) -> bool {
+    let sep = if t.as_bytes().iter().take(16).any(|&c| c == b'-') { '-' } else { '_' };
+    if t.len() > LOOK || ID_PREFIXES.iter().any(|p| t.starts_with(p)) {
+        return false;
+    }
+    let mut groups: Vec<&str> = t.split(sep).collect();
+    if groups.first().is_some_and(|g| g.len() < 4) {
+        groups.remove(0);
+    }
+    if groups.len() < 3 || !groups.iter().all(|g| (4..=8).contains(&g.len()) && g.bytes().all(|c| c.is_ascii_alphanumeric())) {
+        return false;
+    }
+    let all = || groups.iter().flat_map(|g| g.bytes());
+    if !all().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let lead = &s[floor(s, a.saturating_sub(64))..a];
+    let mut lines = lead.rsplit('\n');
+    let near = format!("{} {}", lines.next().unwrap_or(""), lines.next().unwrap_or("")).to_ascii_lowercase();
+    let named = ["recovery", "backup code", "backup key", "licence", "license", "activation", "product key"].iter().any(|k| near.contains(k));
+    // Letters of one case (or capitalised) with a vowel read as a word. Where a
+    // licence or recovery code is announced, capitals are part of it.
+    let word = |g: &&&str| {
+        let tail = &g[1..];
+        g.bytes().all(|c| c.is_ascii_alphabetic())
+            && (tail.bytes().all(|c| c.is_ascii_lowercase()) || (!named && g.bytes().all(|c| c.is_ascii_uppercase())))
+            && g.bytes().any(|c| b"aeiouyAEIOUY".contains(&c))
+    };
+    if groups.iter().filter(word).count() * 3 > groups.len() {
+        return false;
+    }
+    if named {
+        return true;
+    }
+    if url || !all().any(|c| c.is_ascii_alphabetic()) || all().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    // A scrambled group goes from letters to digits and back, with no word in it.
+    let scrambled = |g: &&&str| {
+        let changes = g.as_bytes().windows(2).filter(|w| w[0].is_ascii_digit() != w[1].is_ascii_digit()).count();
+        let spoken = g.split(|c: char| !c.is_ascii_lowercase()).any(|r| r.len() >= 4 && r.bytes().any(|c| b"aeiouy".contains(&c)));
+        changes >= 2 && !spoken
+    };
+    let n = groups.iter().filter(scrambled).count();
+    let even = groups.len() >= 4 && groups.iter().all(|g| g.len() == groups[0].len());
+    n >= 2 || (even && n >= 1)
+}
+
 fn is_random(s: &str, a: usize, t: &str) -> bool {
+    // A public address, not a key.
+    if t.len() == 42 && t.strip_prefix("0x").is_some_and(|x| x.bytes().all(|c| c.is_ascii_hexdigit())) {
+        return false;
+    }
     if ID_PREFIXES.iter().any(|p| t.starts_with(p)) || t.starts_with("sha1-") || t.starts_with("sha384-") || t.starts_with("AAAA") || is_uuid(t) {
         return false;
     }
@@ -1300,7 +1460,9 @@ fn is_random(s: &str, a: usize, t: &str) -> bool {
         let named = ["secret", "api key", "apikey", "api_key", "api-key", "private key", "signing key"].iter().any(|k| near.contains(k));
         // Whole words: `shared` is not `sha`, `revoked` is not `rev`.
         let hash = near.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ["commit", "sha", "sha1", "sha256", "sha512", "hash", "digest", "rev", "etag", "md5", "checksum", "id"].contains(&w));
-        if named && !hash {
+        // Forty digits are also a commit: the name must lead straight to them.
+        let direct = t.len() != 40 || lead.ends_with([':', '=']) || lead.ends_with(" is");
+        if named && !hash && direct {
             return true;
         }
     }

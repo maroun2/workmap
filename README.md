@@ -573,22 +573,22 @@ directory.
     others) and private key blocks;
   - values named as secret: `password=…`, `API_KEY: …`, `"client_secret": …`,
     `--token …`, `Authorization:` and `Cookie:` headers, `user:password@` in
-    URLs, password options of `curl`, `mysql`, `redis-cli`, `htpasswd`,
-    `sshpass` and `docker login`, "the password is …", password hashes
+    URLs, password options of common commands (`curl`, `mysql`, `docker login`,
+    `zip`, `mongosh` and others), "the password is …", password hashes
     (`$6$…`) and seed phrases of twelve words or more;
-  - without any name, strings of 32 or more characters that look random.
+  - without any name, most random-looking strings of 32 characters or more,
+    and keys or recovery codes typed in groups (`XXXXX-XXXXX-XXXXX-…`).
 - Commit hashes, UUIDs, digests, Nix store paths, versions and file names stay
-  readable. That has a price: **a secret that is only hex digits or a UUID, a
-  short one (under 32 characters) or one made of words is not recognised
-  unless something next to it says it is a secret.** A password made only of
-  letters is recognised in `password=…`, env files, quoted values, command
-  options, URLs and as a whole `password: …` line; not in a sentence or in code.
-  Also missed: a sentence that names the password far from its value, names in
-  languages other than English, Czech, German, Polish, Russian and Spanish, and
-  a secret broken into pieces. This is a filter for accidents, not a guarantee.
+  readable. **Not hidden: a secret with no name next to it that is short, only
+  hex digits or a UUID, or made of words, and anything written as a variable,
+  placeholder or code (`$VAR`, `<token>`, `self.token`).** Also not hidden: a
+  password in a table, CSV or SQL row or a file such as `.pgpass`, one named in
+  a language the rules do not know, or one split into pieces. This is a filter
+  for accidents, not a guarantee.
 - An index written by an earlier version is cleaned the first time it is opened:
   stored text is redacted, the search indexes are merged and the database file
-  is rewritten. Backups and file system snapshots keep what they had.
+  is rewritten, which needs free space of twice the index size. Backups and
+  file system snapshots keep what they had.
 - workmap only reads your repositories and transcript stores. Git runs with
   `GIT_OPTIONAL_LOCKS=0`, and the OpenCode and Codex databases are opened
   read-only.
@@ -666,9 +666,12 @@ Known limits:
 ## Upgrading: stronger redaction (not yet released)
 
 Replace the binary. The first `workmap` command (or background scan) redacts
-the stored text once and rewrites the database file, which needs as much free
-space as the index takes; if another process is reading it, a later run does it.
-Installed hooks only read and stay silent until this is done. The next `workmap scan` re-reads transcripts and checkouts.
+the stored text once and rewrites the database file. That needs free space of
+twice the index size (the log beside the index and SQLite's temporary file) and
+takes minutes on a large index; other commands fail after 10 seconds meanwhile.
+If another process is reading the index, a later run finishes the job.
+Installed hooks only read and stay silent until then. The next `workmap scan`
+re-reads transcripts and checkouts.
 Commit hashes and session ids that earlier versions hid are readable again after
 that scan, except in text of transcripts that no longer exist.
 
